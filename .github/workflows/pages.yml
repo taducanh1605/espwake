@@ -1,0 +1,56 @@
+name: Deploy ESPWake PWA
+
+on:
+  push:
+    branches: [main]
+    paths: [site/**, .github/workflows/pages.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate distribution allowlist and hashes
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, pathlib
+          root = pathlib.Path("site")
+          manifest = json.loads((root / "distribution.json").read_text(encoding="utf-8"))
+          assert manifest.get("product") == "espwake-pwa"
+          files = manifest.get("files", {})
+          firmware = manifest.get("firmwareFiles", {})
+          assert {"index.html", "service-worker.js", "manifest.webmanifest", "css/styles.css", "js/encrypted-config.js", "js/script.js"}.issubset(files)
+          expected = set(files) | set(firmware) | {"distribution.json"}
+          actual = {p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file()}
+          assert actual == expected, f"Unexpected or missing files: {actual ^ expected}"
+          for rel, digest in {**files, **firmware}.items():
+              assert hashlib.sha256((root / rel).read_bytes()).hexdigest() == digest, rel
+          PY
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          name: github-pages
+          path: site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy
+        id: deployment
+        uses: actions/deploy-pages@v4
+        with:
+          artifact_name: github-pages
