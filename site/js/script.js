@@ -1368,8 +1368,23 @@ function openCertificateCheck(profile) {
     window.open(endpoint({ baseUrl }, "certificate-check"), "_blank", "noopener,noreferrer");
 }
 
+function isTunnelOriginUrl(url) {
+    const host = url?.hostname || "";
+    return url?.protocol === "https:" && !url.port && host.includes(".") &&
+        !/^\d+(?:\.\d+){3}$/.test(host) && !host.startsWith("[");
+}
 function remoteConnection(data) {
-    const host = new URL(data.browser_host ?? data.host);
+    let chosen = data.browser_host ?? data.host;
+    if (data.host) {
+        try {
+            const rawHostUrl = new URL(data.host);
+            if (isTunnelOriginUrl(rawHostUrl) && !rawHostUrl.username && !rawHostUrl.password &&
+                rawHostUrl.pathname === "/" && !rawHostUrl.search && !rawHostUrl.hash) {
+                chosen = rawHostUrl.origin;
+            }
+        } catch {}
+    }
+    const host = new URL(chosen);
     if (host.protocol !== "https:" || host.username || host.password || host.pathname !== "/" || host.search || host.hash ||
         !/^[a-f0-9]{32}$/.test(data.ticket || "")) throw new Error("ESP32 returned an invalid Njk Host connection.");
     return { host: host.origin, ticket: data.ticket };
