@@ -649,11 +649,12 @@ function normalizeEndpointCandidates(response, expectedHostname) {
             const url = new URL(entry.url);
             const address = String(entry.address || "").toLowerCase();
             const candidateHost = url.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+            const isTunnelHostname = entry.family === "hostname" && entry.source === "tunnel";
             if (url.protocol !== "https:" || url.username || url.password || url.pathname !== "/" || url.search || url.hash ||
-                candidateHost !== address || !url.port || !["ipv4", "ipv6", "hostname"].includes(entry.family) || seen.has(url.origin)) return;
+                candidateHost !== address || (!url.port && !isTunnelHostname) || !["ipv4", "ipv6", "hostname"].includes(entry.family) || seen.has(url.origin)) return;
             if ((entry.family === "ipv4" && (!/^\d{1,3}(?:\.\d{1,3}){3}$/.test(address) || address.split(".").some(part => Number(part) > 255))) ||
                 (entry.family === "ipv6" && (!address.includes(":") || address.includes("%"))) ||
-                (entry.family === "hostname" && (normalizeDeviceHostname(address) !== address || entry.source !== "duckdns"))) return;
+                (entry.family === "hostname" && (normalizeDeviceHostname(address) !== address || (entry.source !== "duckdns" && entry.source !== "tunnel")))) return;
             seen.add(url.origin);
             candidates.push({
                 url: url.origin,
