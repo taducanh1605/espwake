@@ -795,6 +795,7 @@ async function resolveFastestEndpoint(profile, {
         verifiedBaseUrl = await raceVerifiedCandidates(alternatives, profile.deviceHostname, {
             signal, onProbeFailure: baseUrl => failedUrls.add(baseUrl),
         });
+        profile.identityUnsupported = false;
     }
 
     if (!skipInventory) await updateEndpointInventory(profile, verifiedBaseUrl, { forceProbe, signal });
@@ -1309,9 +1310,29 @@ function openConfiguration(profile, frame, verifiedBaseUrl = profile.baseUrl) {
     } finally { loginForm.remove(); }
 }
 
+function isKnownTunnelEndpoint(profile, url) {
+    try {
+        const parsed = new URL(normalizeBaseUrl(url));
+        if (parsed.hostname.toLowerCase().endsWith(".workers.dev")) return true;
+        return Array.isArray(profile?.endpointCandidates) && profile.endpointCandidates.some(candidate =>
+            candidate && candidate.source === "tunnel" && candidate.url === parsed.origin);
+    } catch { return false; }
+}
+
+function isDirectConfigUrl(url, profile) {
+    try {
+        const parsed = new URL(normalizeBaseUrl(url));
+        return parsed.protocol === "https:" && !isKnownTunnelEndpoint(profile, parsed.origin);
+    } catch { return false; }
+}
+
 async function openProfileConfiguration(profile, button) {
     if (!profile.baseUrl) throw new Error("Enter and save an ESP32 address first.");
-    const baseUrl = normalizeBaseUrl(profile.deviceHostname ? profile.selectedEndpoint || profile.baseUrl : profile.baseUrl);
+    const directCached = (Array.isArray(profile.endpointCandidates) ? profile.endpointCandidates : [])
+        .filter(candidate => candidate && candidate.source !== "tunnel" && isDirectConfigUrl(candidate.url, profile))
+        .map(candidate => candidate.url);
+    const initialDirect = [profile.selectedEndpoint, profile.baseUrl, ...directCached].find(url => isDirectConfigUrl(url, profile));
+    const baseUrl = normalizeBaseUrl(initialDirect || (profile.deviceHostname ? profile.selectedEndpoint || profile.baseUrl : profile.baseUrl));
     const frame = openEmbeddedWorkspace(`ESP32 configuration — ${profile.name}`, button, true);
     document.getElementById("remote-workspace-status").textContent = "Verifying ESP32 identity...";
     document.getElementById("configuration-direct").href = `${baseUrl}/`;
@@ -1319,10 +1340,6 @@ async function openProfileConfiguration(profile, button) {
         "If the page is blank or sign-in repeats, open directly to check the device certificate or first-party cookie requirements.";
     const stopLoading = showConfigurationLoading(button);
     embeddedRemote.cleanup = stopLoading;
-    if (!profile.deviceHostname) {
-        openConfiguration({ ...profile, password: "" }, frame, baseUrl);
-        return false;
-    }
     let verifiedBaseUrl;
     try { verifiedBaseUrl = await withDeviceOperation(profile, () => resolveFastestEndpoint(profile)); }
     catch (error) {
@@ -1333,6 +1350,35 @@ async function openProfileConfiguration(profile, button) {
         }
         console.warn("Configuration identity could not be verified; opening without saved credentials:", error.message);
         openConfiguration({ ...profile, password: "" }, frame, baseUrl);
+        return false;
+    }
+    if (profile.deviceHostname && !isDirectConfigUrl(verifiedBaseUrl, profile)) {
+        const directPool = [...new Set([
+            profile.baseUrl,
+            ...(Array.isArray(profile.endpointCandidates) ? profile.endpointCandidates : [])
+                .filter(candidate => candidate && candidate.source !== "tunnel")
+                .map(candidate => candidate.url),
+        ].filter(url => isDirectConfigUrl(url, profile)))];
+        let foundDirect = "";
+        if (directPool.length) {
+            try { foundDirect = await raceVerifiedCandidates(directPool, profile.deviceHostname); } catch {}
+        }
+        if (foundDirect) {
+            verifiedBaseUrl = foundDirect;
+        } else {
+            stopLoading();
+            if (embeddedRemote?.frame !== frame) return false;
+            const status = document.getElementById("remote-workspace-status");
+            status.textContent = "ESP32 configuration is LAN/DDNS-only and is blocked over a Cloudflare Tunnel. Connect on LAN or set up DuckDNS HTTPS, or use Open directly.";
+            status.hidden = false;
+            if (isDirectConfigUrl(profile.baseUrl, profile)) {
+                document.getElementById("configuration-direct").href = `${normalizeBaseUrl(profile.baseUrl)}/`;
+            }
+            return false;
+        }
+    }
+    if (profile.identityUnsupported || !profile.deviceHostname) {
+        openConfiguration({ ...profile, password: "" }, frame, verifiedBaseUrl);
         return false;
     }
     openConfiguration(profile, frame, verifiedBaseUrl);

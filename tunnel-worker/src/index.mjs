@@ -1,0 +1,621 @@
+const ALLOWED_TUNNEL_PATHS = new Map([
+  ["/status", new Set(["GET", "POST"])],
+  ["/stt", new Set(["GET", "POST"])],
+  ["/wake", new Set(["GET", "POST"])],
+  ["/pw", new Set(["GET", "POST"])],
+  ["/shutdown", new Set(["GET", "POST"])],
+  ["/sd", new Set(["GET", "POST"])],
+  ["/fsd", new Set(["GET", "POST"])],
+  ["/reset", new Set(["GET", "POST"])],
+  ["/api/reset", new Set(["GET", "POST"])],
+  ["/rs", new Set(["GET", "POST"])],
+  ["/api/endpoints", new Set(["GET", "POST"])],
+  ["/api/identity", new Set(["GET"])],
+  ["/api/remote", new Set(["POST"])],
+]);
+
+const PIN_TTL_MS = 180_000;
+const MAX_PIN_ATTEMPTS = 5;
+const MAX_REQUEST_BODY_BYTES = 1024;
+const CONNECT_GRACE_MS = 3500;
+const REQUEST_TIMEOUT_MS = 15_000;
+const STORAGE_PAIR_KEY = "tunnel_pair_v1";
+const STORAGE_PIN_KEY = "tunnel_pin_v1";
+
+function corsHeaders(extra = {}) {
+  return {
+    "Access-Control-Allow-Origin": "*",
+    "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+    "Access-Control-Allow-Headers": "Content-Type",
+    "Access-Control-Allow-Private-Network": "true",
+    "Access-Control-Max-Age": "600",
+    "Cache-Control": "no-store",
+    ...extra,
+  };
+}
+
+function jsonResponse(payload, status = 200, extraHeaders = {}) {
+  return new Response(JSON.stringify(payload), {
+    status,
+    headers: {
+      "Content-Type": "application/json; charset=utf-8",
+      "Cache-Control": "no-store",
+      ...extraHeaders,
+    },
+  });
+}
+
+function constantTimeEqual(a, b) {
+  if (typeof a !== "string" || typeof b !== "string") return false;
+  const maxLen = Math.max(a.length, b.length);
+  let diff = a.length ^ b.length;
+  for (let i = 0; i < maxLen; i++) {
+    const ca = i < a.length ? a.charCodeAt(i) : 0;
+    const cb = i < b.length ? b.charCodeAt(i) : 0;
+    diff |= ca ^ cb;
+  }
+  return diff === 0;
+}
+
+async function sha256Hex(value) {
+  const bytes = new TextEncoder().encode(value);
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function randomHex(byteCount) {
+  const bytes = new Uint8Array(byteCount);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function generateWpsPin() {
+  const buf = new Uint32Array(1);
+  const limit = 4_000_000_000;
+  let val = 0;
+  do {
+    crypto.getRandomValues(buf);
+    val = buf[0];
+  } while (val >= limit);
+  return String(val % 1_000_000).padStart(6, "0");
+}
+
+function escapeHtml(text) {
+  return String(text || "")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+
+function isValidDeviceHostname(name) {
+  return typeof name === "string" && /^esp32-wake-[0-9a-f]{12}$/.test(name);
+}
+
+function isValidSecret(secret) {
+  return typeof secret === "string" && /^[0-9a-f]{64}$/.test(secret);
+}
+
+function buildPairPageHtml({ origin, paired, online, deviceHostname, activePin }) {
+  const safeOrigin = escapeHtml(origin);
+  const safeHost = escapeHtml(deviceHostname || "");
+  const remainingSec = activePin ? Math.max(0, Math.ceil((activePin.expiresAt - Date.now()) / 1000)) : 0;
+  const statusText = paired
+    ? online
+      ? `Paired & Online (${safeHost})`
+      : `Paired (${safeHost}) — Waiting for ESP32 connection`
+    : "Not paired yet";
+
+  return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>ESP32 Wake Tunnel — WPS Pairing</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; padding: 24px 16px; background: #edf1ec; color: #17211d; font-family: "Segoe UI", system-ui, sans-serif; line-height: 1.5; }
+    .wrap { max-width: 540px; margin: 0 auto; }
+    .card { background: #fff; border: 1px solid #d4dbd5; border-radius: 10px; padding: 24px; box-shadow: 0 12px 32px rgba(26,48,37,.09); }
+    h1 { margin: 0 0 8px; color: #173d2d; font-size: 1.5rem; }
+    .status { padding: 10px 12px; border-radius: 6px; background: #f3f5f2; font-weight: 600; margin: 12px 0 18px; }
+    .url-box { display: flex; gap: 8px; align-items: center; background: #fafcf9; border: 1px solid #d4dbd5; border-radius: 6px; padding: 10px 12px; font-family: Consolas, monospace; word-break: break-all; }
+    .url-box span { flex: 1; }
+    button { min-height: 44px; padding: 10px 16px; border: 0; border-radius: 6px; background: #173d2d; color: #fff; font: inherit; font-weight: 700; cursor: pointer; }
+    button.secondary { background: #f3f5f2; color: #17211d; border: 1px solid #d4dbd5; min-height: 36px; padding: 6px 12px; }
+    button:disabled { opacity: .6; cursor: not-allowed; }
+    .pin-box { margin-top: 16px; padding: 16px; border-radius: 8px; background: #f0f7f3; border: 1px solid #b8d3c4; text-align: center; }
+    .pin-digits { font-family: Consolas, monospace; font-size: 2.2rem; font-weight: 800; letter-spacing: .3em; color: #173d2d; margin: 6px 0; }
+    ol { padding-left: 20px; }
+    li { margin-bottom: 8px; }
+    .muted { color: #5b6962; font-size: .9rem; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="card">
+      <h1>ESP32 Wake Tunnel</h1>
+      <div class="status" id="pairStatus">${statusText}</div>
+      <p class="muted"><strong>Worker URL (Step 1):</strong></p>
+      <div class="url-box">
+        <span id="workerUrl">${safeOrigin}</span>
+        <button type="button" class="secondary" id="copyUrl">Copy</button>
+      </div>
+      ${
+        paired
+          ? `<p style="margin-top:18px;">This Worker is already paired to <code>${safeHost}</code>. Remote re-pairing is locked for security.</p>
+             <p class="muted">To pair a different ESP32, open the paired ESP32 setup page and click <strong>Unpair Tunnel</strong> (or redeploy this Worker).</p>`
+          : `<ol>
+               <li>Copy the <strong>Worker URL</strong> above and paste it into your ESP32 Setup page under <em>Remote Tunnel</em>.</li>
+               <li>Click <strong>Start WPS Pairing (3 min)</strong> below to generate a one-time 6-digit PIN.</li>
+               <li>Enter the PIN on your ESP32 Setup page and click <strong>Pair &amp; Connect Tunnel</strong>.</li>
+             </ol>
+             <button type="button" id="startWps">Start WPS Pairing (3 min)</button>
+             <div class="pin-box" id="pinBox" ${activePin ? "" : "hidden"}>
+               <div class="muted">One-time WPS Pairing PIN</div>
+               <div class="pin-digits" id="pinDigits">${activePin ? escapeHtml(activePin.pin) : ""}</div>
+               <div class="muted" id="pinTimer">${activePin ? `Expires in ${remainingSec}s` : ""}</div>
+             </div>`
+      }
+    </div>
+  </div>
+  <script>
+    document.getElementById("copyUrl")?.addEventListener("click", async () => {
+      const text = document.getElementById("workerUrl").textContent;
+      try { await navigator.clipboard.writeText(text); } catch {}
+    });
+    const startBtn = document.getElementById("startWps");
+    const pinBox = document.getElementById("pinBox");
+    const pinDigits = document.getElementById("pinDigits");
+    const pinTimer = document.getElementById("pinTimer");
+    let timerId;
+    function runCountdown(seconds) {
+      clearInterval(timerId);
+      let left = Math.max(0, Math.floor(seconds));
+      const update = () => {
+        pinTimer.textContent = left > 0 ? "Expires in " + left + "s" : "PIN expired — click Start WPS Pairing again.";
+        if (left <= 0) clearInterval(timerId);
+        left -= 1;
+      };
+      update();
+      timerId = setInterval(update, 1000);
+    }
+    if (pinBox && !pinBox.hidden && ${remainingSec} > 0) runCountdown(${remainingSec});
+    startBtn?.addEventListener("click", async () => {
+      startBtn.disabled = true;
+      try {
+        const res = await fetch("/_tunnel/pair/start", { method: "POST" });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
+        pinBox.hidden = false;
+        pinDigits.textContent = data.pin;
+        runCountdown(data.expires_in);
+      } catch (err) {
+        alert("Could not start pairing: " + err.message);
+      } finally {
+        startBtn.disabled = false;
+      }
+    });
+  </script>
+</body>
+</html>`;
+}
+
+function buildRootStatusHtml({ paired, online, deviceHostname }) {
+  const stateLabel = paired
+    ? online
+      ? `Paired & Online (${escapeHtml(deviceHostname)})`
+      : `Paired & Offline (${escapeHtml(deviceHostname)})`
+    : "Not paired";
+  return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>ESP32 Wake Tunnel</title>
+  <style>
+    body { margin: 0; padding: 32px 16px; background: #edf1ec; color: #17211d; font-family: "Segoe UI", system-ui, sans-serif; }
+    .card { max-width: 480px; margin: 0 auto; background: #fff; border: 1px solid #d4dbd5; border-radius: 10px; padding: 24px; }
+    h1 { margin: 0 0 12px; color: #173d2d; font-size: 1.4rem; }
+    a { color: #126247; font-weight: 700; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>ESP32 Wake Tunnel Relay</h1>
+    <p>Status: <strong>${stateLabel}</strong></p>
+    <p><a href="/_tunnel/pair">Open WPS Pairing &amp; Setup Page</a></p>
+  </div>
+</body>
+</html>`;
+}
+
+export class Esp32TunnelRelay {
+  constructor(state, env = {}) {
+    this.state = state;
+    this.env = env;
+    this.activeSocket = null;
+    this.pendingRequests = new Map();
+    this.connectWaiters = new Set();
+    this.pairCache = undefined;
+    this.pinCache = undefined;
+  }
+
+  async getPair() {
+    if (this.pairCache === undefined) {
+      this.pairCache = (await this.state.storage.get(STORAGE_PAIR_KEY)) || null;
+    }
+    return this.pairCache;
+  }
+
+  async setPair(pair) {
+    this.pairCache = pair;
+    if (pair) {
+      await this.state.storage.put(STORAGE_PAIR_KEY, pair);
+    } else {
+      await this.state.storage.delete(STORAGE_PAIR_KEY);
+    }
+  }
+
+  async getActivePin() {
+    if (this.pinCache === undefined) {
+      this.pinCache = (await this.state.storage.get(STORAGE_PIN_KEY)) || null;
+    }
+    if (this.pinCache && Date.now() > this.pinCache.expiresAt) {
+      this.pinCache = null;
+      await this.state.storage.delete(STORAGE_PIN_KEY);
+    }
+    return this.pinCache;
+  }
+
+  async setActivePin(pinRecord) {
+    this.pinCache = pinRecord;
+    if (pinRecord) {
+      await this.state.storage.put(STORAGE_PIN_KEY, pinRecord);
+    } else {
+      await this.state.storage.delete(STORAGE_PIN_KEY);
+    }
+  }
+
+  getLiveSocket() {
+    if (this.activeSocket) {
+      if (this.activeSocket.readyState === undefined || this.activeSocket.readyState === 1) {
+        return this.activeSocket;
+      }
+      this.activeSocket = null;
+    }
+    if (typeof this.state.getWebSockets === "function") {
+      const sockets = this.state.getWebSockets();
+      if (sockets && sockets.length > 0) {
+        this.activeSocket = sockets[sockets.length - 1];
+        return this.activeSocket;
+      }
+    }
+    return null;
+  }
+
+  notifyConnected(ws) {
+    this.activeSocket = ws;
+    for (const waiter of this.connectWaiters) {
+      waiter();
+    }
+    this.connectWaiters.clear();
+  }
+
+  rejectPendingForSocket(ws, reason = "ESP32 tunnel disconnected") {
+    if (this.activeSocket === ws) {
+      this.activeSocket = null;
+    }
+    for (const [id, entry] of this.pendingRequests.entries()) {
+      clearTimeout(entry.timer);
+      entry.reject(new Error(reason));
+      this.pendingRequests.delete(id);
+    }
+  }
+
+  async handleEspMessage(ws, rawData) {
+    let msg;
+    try {
+      const text = typeof rawData === "string" ? rawData : new TextDecoder().decode(rawData);
+      msg = JSON.parse(text);
+    } catch {
+      return;
+    }
+    if (!msg || typeof msg !== "object") return;
+    if (msg.t === "ping") {
+      try {
+        ws.send(JSON.stringify({ t: "pong" }));
+      } catch {}
+      return;
+    }
+    if (msg.t === "res" && typeof msg.id === "string") {
+      const pending = this.pendingRequests.get(msg.id);
+      if (!pending) return;
+      clearTimeout(pending.timer);
+      this.pendingRequests.delete(msg.id);
+      pending.resolve(msg);
+    }
+  }
+
+  async webSocketMessage(ws, message) {
+    await this.handleEspMessage(ws, message);
+  }
+
+  async webSocketClose(ws) {
+    this.rejectPendingForSocket(ws, "ESP32 tunnel closed");
+  }
+
+  async webSocketError(ws) {
+    this.rejectPendingForSocket(ws, "ESP32 tunnel error");
+  }
+
+  async waitForSocket(timeoutMs) {
+    const existing = this.getLiveSocket();
+    if (existing) return existing;
+    return new Promise((resolve) => {
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        this.connectWaiters.delete(done);
+        resolve(this.getLiveSocket());
+      };
+      const timer = setTimeout(done, timeoutMs);
+      this.connectWaiters.add(done);
+    });
+  }
+
+  async fetch(request) {
+    const url = new URL(request.url);
+    const path = url.pathname;
+    const method = request.method.toUpperCase();
+
+    if (path === "/_tunnel/status" && method === "GET") {
+      const pair = await this.getPair();
+      return jsonResponse({
+        paired: Boolean(pair),
+        online: Boolean(pair && this.getLiveSocket()),
+        device_hostname: pair ? pair.deviceHostname : null,
+      });
+    }
+
+    if (path === "/_tunnel/pair" && method === "GET") {
+      const pair = await this.getPair();
+      const activePin = pair ? null : await this.getActivePin();
+      return new Response(
+        buildPairPageHtml({
+          origin: url.origin,
+          paired: Boolean(pair),
+          online: Boolean(pair && this.getLiveSocket()),
+          deviceHostname: pair?.deviceHostname || "",
+          activePin,
+        }),
+        {
+          status: 200,
+          headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" },
+        }
+      );
+    }
+
+    if (path === "/_tunnel/pair/start" && method === "POST") {
+      const pair = await this.getPair();
+      if (pair) {
+        return jsonResponse({ error: "already_paired" }, 409);
+      }
+      const pin = generateWpsPin();
+      const expiresAt = Date.now() + PIN_TTL_MS;
+      await this.setActivePin({ pin, expiresAt, attempts: 0 });
+      return jsonResponse({ pin, expires_in: Math.floor(PIN_TTL_MS / 1000) }, 200);
+    }
+
+    if (path === "/_tunnel/claim" && method === "POST") {
+      const pair = await this.getPair();
+      if (pair) {
+        return jsonResponse({ error: "already_paired" }, 409);
+      }
+      const activePin = await this.getActivePin();
+      if (!activePin) {
+        return jsonResponse({ error: "no_active_pin" }, 403);
+      }
+      let body;
+      try {
+        body = await request.json();
+      } catch {
+        return jsonResponse({ error: "invalid_json" }, 400);
+      }
+      const pin = String(body?.pin || "");
+      const deviceHostname = String(body?.device_hostname || "");
+      const secret = String(body?.secret || "");
+      if (!/^\d{6}$/.test(pin) || !isValidDeviceHostname(deviceHostname) || !isValidSecret(secret)) {
+        return jsonResponse({ error: "invalid_payload" }, 400);
+      }
+      if (!constantTimeEqual(pin, activePin.pin)) {
+        const nextAttempts = (activePin.attempts || 0) + 1;
+        if (nextAttempts >= MAX_PIN_ATTEMPTS) {
+          await this.setActivePin(null);
+          return jsonResponse({ error: "pin_locked" }, 403);
+        }
+        await this.setActivePin({ ...activePin, attempts: nextAttempts });
+        return jsonResponse({ error: "invalid_pin" }, 403);
+      }
+      const secretHash = await sha256Hex(secret);
+      await this.setPair({
+        secretHash,
+        deviceHostname,
+        pairedAt: Date.now(),
+      });
+      await this.setActivePin(null);
+      return jsonResponse({ ok: true, url: url.origin, device_hostname: deviceHostname }, 200);
+    }
+
+    if (path === "/_tunnel/unpair" && method === "POST") {
+      const pair = await this.getPair();
+      if (!pair) {
+        return jsonResponse({ error: "not_paired" }, 404);
+      }
+      const auth = request.headers.get("Authorization") || "";
+      const token = auth.startsWith("Bearer ") ? auth.slice(7).trim() : "";
+      const providedHash = isValidSecret(token) ? await sha256Hex(token) : "";
+      if (!providedHash || !constantTimeEqual(providedHash, pair.secretHash)) {
+        return jsonResponse({ error: "unauthorized" }, 401);
+      }
+      await this.setPair(null);
+      await this.setActivePin(null);
+      const ws = this.getLiveSocket();
+      this.activeSocket = null;
+      if (ws) {
+        this.rejectPendingForSocket(ws, "Tunnel unpaired");
+        try {
+          ws.close(1000, "Unpaired");
+        } catch {}
+      }
+      return jsonResponse({ ok: true }, 200);
+    }
+
+    if (path === "/_tunnel/esp" && method === "GET") {
+      if ((request.headers.get("Upgrade") || "").toLowerCase() !== "websocket") {
+        return jsonResponse({ error: "websocket_required" }, 426);
+      }
+      const pair = await this.getPair();
+      if (!pair) {
+        return jsonResponse({ error: "not_paired" }, 401);
+      }
+      const auth = request.headers.get("Authorization") || "";
+      const token = auth.startsWith("Bearer ") ? auth.slice(7).trim() : "";
+      const providedHash = isValidSecret(token) ? await sha256Hex(token) : "";
+      if (!providedHash || !constantTimeEqual(providedHash, pair.secretHash)) {
+        return jsonResponse({ error: "unauthorized" }, 401);
+      }
+      const previous = this.getLiveSocket();
+      const pairWs = this.env.createWebSocketPair ? this.env.createWebSocketPair() : new WebSocketPair();
+      const [client, server] = Array.isArray(pairWs) ? pairWs : Object.values(pairWs);
+
+      if (typeof this.state.acceptWebSocket === "function") {
+        this.state.acceptWebSocket(server);
+      } else if (typeof server.accept === "function") {
+        server.accept();
+        if (typeof server.addEventListener === "function") {
+          server.addEventListener("message", (event) => {
+            void this.handleEspMessage(server, event.data);
+          });
+          server.addEventListener("close", () => {
+            this.rejectPendingForSocket(server, "ESP32 tunnel closed");
+          });
+          server.addEventListener("error", () => {
+            this.rejectPendingForSocket(server, "ESP32 tunnel error");
+          });
+        }
+      }
+
+      if (previous && previous !== server) {
+        this.rejectPendingForSocket(previous, "Superseded by new ESP32 connection");
+        try {
+          previous.close(1000, "Replaced");
+        } catch {}
+      }
+      this.notifyConnected(server);
+
+      return new Response(null, { status: 101, webSocket: client });
+    }
+
+    if (path === "/" && method === "GET") {
+      const pair = await this.getPair();
+      return new Response(
+        buildRootStatusHtml({
+          paired: Boolean(pair),
+          online: Boolean(pair && this.getLiveSocket()),
+          deviceHostname: pair?.deviceHostname || "",
+        }),
+        { status: 200, headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" } }
+      );
+    }
+
+    const allowedMethods = ALLOWED_TUNNEL_PATHS.get(path);
+    if (!allowedMethods) {
+      return jsonResponse({ error: "not_found" }, 404);
+    }
+
+    if (method === "OPTIONS") {
+      return new Response("OK", {
+        status: 200,
+        headers: corsHeaders({ "Content-Type": "text/plain" }),
+      });
+    }
+
+    if (!allowedMethods.has(method)) {
+      return new Response("Method Not Allowed", {
+        status: 405,
+        headers: corsHeaders({ "Content-Type": "text/plain" }),
+      });
+    }
+
+    let bodyText = "";
+    if (method === "POST") {
+      const rawBuf = await request.arrayBuffer();
+      if (rawBuf.byteLength > MAX_REQUEST_BODY_BYTES) {
+        return new Response("Payload Too Large", {
+          status: 413,
+          headers: corsHeaders({ "Content-Type": "text/plain" }),
+        });
+      }
+      bodyText = new TextDecoder().decode(rawBuf);
+    }
+
+    const graceMs = Number.isFinite(this.env.CONNECT_GRACE_MS) ? this.env.CONNECT_GRACE_MS : CONNECT_GRACE_MS;
+    const reqTimeoutMs = Number.isFinite(this.env.REQUEST_TIMEOUT_MS) ? this.env.REQUEST_TIMEOUT_MS : REQUEST_TIMEOUT_MS;
+
+    const ws = await this.waitForSocket(graceMs);
+    if (!ws) {
+      return jsonResponse({ error: "esp32_offline" }, 503, corsHeaders());
+    }
+
+    const id = randomHex(4);
+    let reply;
+    try {
+      reply = await new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          this.pendingRequests.delete(id);
+          reject(new Error("esp32_timeout"));
+        }, reqTimeoutMs);
+        this.pendingRequests.set(id, { resolve, reject, timer });
+        try {
+          ws.send(JSON.stringify({ t: "req", id, m: method, p: path, b: bodyText }));
+        } catch (err) {
+          clearTimeout(timer);
+          this.pendingRequests.delete(id);
+          reject(err);
+        }
+      });
+    } catch (err) {
+      const isTimeout = err?.message === "esp32_timeout";
+      return jsonResponse(
+        { error: isTimeout ? "esp32_timeout" : "esp32_offline" },
+        isTimeout ? 504 : 503,
+        corsHeaders()
+      );
+    }
+
+    const status = Number.isInteger(reply.s) && reply.s >= 100 && reply.s <= 599 ? reply.s : 502;
+    const contentType = typeof reply.ct === "string" && reply.ct.length ? reply.ct : "text/plain";
+    const cacheControl = typeof reply.cc === "string" && reply.cc.length ? reply.cc : "no-store";
+    const responseBody = typeof reply.b === "string" ? reply.b : "";
+
+    return new Response(responseBody, {
+      status,
+      headers: corsHeaders({
+        "Content-Type": contentType,
+        "Cache-Control": cacheControl,
+      }),
+    });
+  }
+}
+
+export default {
+  async fetch(request, env) {
+    const id = env.TUNNEL.idFromName("default");
+    const stub = env.TUNNEL.get(id);
+    return stub.fetch(request);
+  },
+};
