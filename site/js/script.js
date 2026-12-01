@@ -668,6 +668,20 @@ function normalizeEndpointCandidates(response, expectedHostname) {
     return candidates;
 }
 
+async function httpResponseError(response, label) {
+    const error = new Error(`${label} HTTP ${response.status}`);
+    error.status = response.status;
+    if (response.status === 503 || response.status === 504) {
+        try {
+            const payload = await response.json();
+            if (payload?.error === "esp32_offline" || payload?.error === "esp32_timeout") {
+                error.relayError = payload.error;
+            }
+        } catch { /* Non-JSON 503/504 responses come from the ESP32 itself (e.g. RemotePC wait). */ }
+    }
+    return error;
+}
+
 async function fetchDeviceIdentity(baseUrl, { signal, timeoutMs = IDENTITY_PROBE_TIMEOUT_MS } = {}) {
     const normalized = normalizeBaseUrl(baseUrl);
     if (new URL(normalized).protocol !== "https:") {
@@ -688,9 +702,7 @@ async function fetchDeviceIdentity(baseUrl, { signal, timeoutMs = IDENTITY_PROBE
             signal: controller.signal,
         });
         if (!response.ok) {
-            const error = new Error(`Identity HTTP ${response.status}`);
-            error.status = response.status;
-            throw error;
+            throw await httpResponseError(response, "Identity");
         }
         return await response.json();
     } finally {
@@ -906,10 +918,10 @@ async function requestDevice(profile, path, { forceProbe = false, retryStatus = 
                 return response;
             } catch (error) {
                 if (baseUrl) failedUrls.add(normalizeBaseUrl(baseUrl));
-                const transportFailure = controller.signal.aborted || error.name === "AbortError" ||
+                const transportFailure = Boolean(error.relayError) || controller.signal.aborted || error.name === "AbortError" ||
                     error.name === "TimeoutError" || error.name === "TypeError" ||
                     (Array.isArray(error.cause) && error.cause.length > 0 &&
-                        error.cause.every(cause => ["AbortError", "TimeoutError", "TypeError"].includes(cause.name)));
+                        error.cause.every(cause => Boolean(cause?.relayError) || ["AbortError", "TimeoutError", "TypeError"].includes(cause.name)));
                 if (!transportFailure || attempt === STATUS_REQUEST_ATTEMPTS) throw error;
                 console.warn(`Status transport attempt ${attempt}/${STATUS_REQUEST_ATTEMPTS} failed; retrying.`, error);
             } finally {
@@ -958,9 +970,7 @@ async function request(profile, path, options = {}, baseUrl = profile.baseUrl, {
             signal: controller.signal,
         });
         if (!response.ok) {
-            const error = new Error(`HTTP ${response.status}`);
-            error.status = response.status;
-            throw error;
+            throw await httpResponseError(response, "Request");
         }
         const body = await response.arrayBuffer();
         return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers });
@@ -1183,7 +1193,9 @@ async function refreshProfile(profile, { quiet = false, forceProbe = false } = {
         } else {
             renderPowerState(card, "unknown");
         }
-        const espOnline = espResponded || error.status !== undefined || error.code === "DEVICE_IDENTITY_MISMATCH";
+        const relayOffline = Boolean(error.relayError) || (Array.isArray(error.cause) && error.cause.length > 0 &&
+            error.cause.every(cause => Boolean(cause?.relayError)));
+        const espOnline = !relayOffline && (espResponded || error.status !== undefined || error.code === "DEVICE_IDENTITY_MISMATCH");
         const connectionPill = cardPart(card, "connection-pill");
         setConnection(card, espOnline ? "available" : "error", espOnline ? "ESP Online" : "ESP Unreachable");
         connectionPill.title = espOnline
@@ -1195,6 +1207,10 @@ async function refreshProfile(profile, { quiet = false, forceProbe = false } = {
         } else if (error.status === 401 || error.status === 403) {
             cardPart(card, "device-status").textContent = "Cannot authenticate with this ESP32";
             cardPart(card, "last-updated").textContent = "Check or clear the saved control password.";
+            hideConnectionHelp(card);
+        } else if (relayOffline) {
+            cardPart(card, "device-status").textContent = "Tunnel relay is online, but the ESP32 is offline or reconnecting.";
+            cardPart(card, "last-updated").textContent = "Wait a few seconds for the ESP32 tunnel to reconnect, or check its WiFi and power.";
             hideConnectionHelp(card);
         } else if (espOnline) {
             cardPart(card, "device-status").textContent = "ESP32 responded, but its status could not be read.";
