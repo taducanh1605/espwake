@@ -6,8 +6,9 @@ Free, zero-client-install HTTPS/WSS reverse tunnel for `esp32_wake`. Runs on Clo
 
 [![Deploy to Cloudflare Workers](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/taducanh1605/espwake/tree/main/tunnel-worker)
 
-1. Nhấn nút **Deploy to Cloudflare** (hoặc mở `https://deploy.workers.cloudflare.com/?url=https://github.com/taducanh1605/espwake/tree/main/tunnel-worker`), đăng nhập tài khoản Cloudflare miễn phí và bấm **Deploy**.
-2. Cloudflare sẽ tự clone `tunnel-worker/`, tạo Durable Object binding `TUNNEL` -> `Esp32TunnelRelay` (SQLite) từ `wrangler.toml`, và cấp URL dạng `https://esp32-wake-tunnel.<subdomain>.workers.dev`.
+1. **Đăng nhập trước (khuyên dùng):** Đăng nhập sẵn tài khoản miễn phí trên [Cloudflare](https://dash.cloudflare.com/login) và [GitHub](https://github.com/login) trước khi bấm Deploy để Cloudflare không hỏi lại bước cấp quyền truy cập bổ sung mà chỉ cần dùng tùy chọn tích sẵn tạo repo cho Worker.
+2. **Deploy Worker:** Nhấn nút **Deploy to Cloudflare** (hoặc mở `https://deploy.workers.cloudflare.com/?url=https://github.com/taducanh1605/espwake/tree/main/tunnel-worker`), giữ nguyên tùy chọn tạo repo cho Worker và bấm **Create and Deploy**. Cloudflare sẽ tự clone `tunnel-worker/`, tạo Durable Object binding `TUNNEL` -> `Esp32TunnelRelay` (SQLite) từ `wrangler.toml`, và cấp URL dạng `https://esp32-wake-tunnel.<subdomain>.workers.dev`.
+3. **Xem lại URL nếu lỡ đóng trang:** Mở nhanh [Cloudflare Workers & Pages](https://dash.cloudflare.com/?to=/:account/workers-and-pages) (hoặc bấm nút **Find Worker URL on Cloudflare** ngay trên trang Config ESP32) -> chọn `esp32-wake-tunnel` để xem và copy URL.
 
 ## Option 2 — CLI (Wrangler)
 
@@ -25,7 +26,7 @@ npx wrangler deploy
 
 ## Pair ESP32 with WPS PIN / Ghép nối dạng WPS
 
-1. Dán URL Worker (`https://...workers.dev`) vào ô **Tunnel Worker URL** trên trang Config ESP32.
+1. Copy URL Worker (`https://...workers.dev`) — nếu chưa có sẵn, bấm **Find Worker URL on Cloudflare** ngay trên trang Config ESP32 — rồi dán vào ô **Tunnel Worker URL** (có thể bấm **Paste URL** trên HTTPS; hệ thống tự chuẩn hóa cả link `/_tunnel/pair`).
 2. Bấm **Open Pairing Page on Worker** (mở `/_tunnel/pair` trên Worker), bấm **Start WPS Pairing (3 min)** để lấy mã **PIN 6 chữ số**.
 3. Nhập PIN vào ESP32 và bấm **Pair & Connect Tunnel**.
 4. Sau khi trạng thái báo `Connected`, dán URL Worker vào **ESPWake** — hoạt động ở mọi mạng, không cần mở port router.
