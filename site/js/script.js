@@ -861,6 +861,15 @@ function renderRemoteState(profileId) {
         : !captureVerified ? "Connect RemotePC. Host is reachable and a current ticket is available; desktop capture will be checked when connecting."
         : "RemotePC video is currently verified on this browser. A new connection will still validate capture.";
     remote.setAttribute("aria-label", remote.title);
+    const quitSessions = card.querySelector('[data-action="quit-sessions"]');
+    if (quitSessions) {
+        quitSessions.disabled = !state.canRequest || launching;
+        const quitLabel = state.canRequest
+            ? "Quit all active RemotePC sessions on this computer"
+            : "Waiting for Njk Host and an ESP32 control password";
+        quitSessions.title = quitLabel;
+        quitSessions.setAttribute("aria-label", quitLabel);
+    }
 }
 
 if (streamStatusChannel) {
@@ -1569,6 +1578,7 @@ async function openRemoteDesktop(profile, card, button) {
         throw new Error(`Remote device identity could not be saved: ${error.message}`);
     }
     const frame = openEmbeddedWorkspace(`RemotePC — ${profile.name}`, button);
+    embeddedRemote.profileId = profile.id;
     const remoteWindow = frame.contentWindow;
     const loadingStatus = document.getElementById("remote-workspace-status");
     loadingStatus.textContent = "Getting a one-time connection ticket...";
@@ -1678,6 +1688,41 @@ async function openRemoteDesktop(profile, card, button) {
     }
 }
 
+async function quitProfileSessions(profile, card, { quiet = false } = {}) {
+    if (!profile.password) throw new Error("Configure an ESP32 control password before quitting sessions.");
+    const response = await requestDevice(profile, "api/remote", { forceProbe: true });
+    const data = remoteConnection(await response.json());
+    const quitRes = await fetch(`${data.host}/api/connect-quit-all`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ticket: data.ticket }),
+        cache: "no-store",
+        signal: AbortSignal.timeout(12000),
+    });
+    if (!quitRes.ok) {
+        if (quitRes.status === 404) {
+            throw new Error("Update Njk Host on this PC to quit sessions from ESPWake.");
+        }
+        const detail = await quitRes.text().catch(() => "");
+        throw new Error(detail || `Failed to quit sessions (HTTP ${quitRes.status}).`);
+    }
+    const result = await quitRes.json().catch(() => ({ ok: true, closedSessions: 0 }));
+    const disconnected = Number(result.closedSessions ?? result.disconnected ?? 0);
+    remoteStreams.delete(data.host);
+    if (embeddedRemote && !embeddedRemote.configuration && embeddedRemote.profileId === profile.id) {
+        closeEmbeddedRemote(false);
+    }
+    if (card && !quiet) {
+        const msg = cardPart(card, "message");
+        msg.textContent = disconnected > 0
+            ? `Quit ${disconnected} active session(s) on ${profile.name}.`
+            : `No active sessions were running on ${profile.name}.`;
+        msg.classList.remove("is-error");
+    }
+    renderRemoteState(profile.id);
+    return disconnected;
+}
+
 computersList.addEventListener("submit", async (event) => {
     event.preventDefault();
     const form = event.target.closest('[data-role="settings-form"]');
@@ -1766,6 +1811,24 @@ computersList.addEventListener("click", async (event) => {
                 message.appendChild(trust);
             }
         }
+    } else if (button.dataset.action === "quit-sessions") {
+        button.disabled = true;
+        try {
+            await quitProfileSessions(profile, card);
+        } catch (error) {
+            message.textContent = error.message;
+            message.classList.add("is-error");
+            if (error.trustURL) {
+                const trust = document.createElement("a");
+                trust.href = error.trustURL;
+                trust.target = "_blank";
+                trust.rel = "noopener";
+                trust.textContent = " Open host certificate check";
+                message.appendChild(trust);
+            }
+        } finally {
+            renderRemoteState(profile.id);
+        }
     } else if (button.dataset.action === "trust-certificate") {
         openCertificateCheck(profile);
     } else if (button.dataset.action === "forget-device-identity") {
@@ -1852,6 +1915,45 @@ addComputerButton.addEventListener("click", async () => {
         showConfigurationMessage(error.message, true);
     } finally {
         addComputerButton.disabled = false;
+    }
+});
+
+document.getElementById("quit-all-sessions")?.addEventListener("click", async (event) => {
+    const button = event.currentTarget;
+    const eligible = profiles.filter(p => p.baseUrl && p.password && (remoteStates.get(p.id)?.canRequest || p.remoteHost));
+    if (!eligible.length) {
+        showConfigurationMessage("No reachable computers with RemotePC enabled.", true);
+        return;
+    }
+    button.disabled = true;
+    showConfigurationMessage("Quitting active sessions...");
+    try {
+        const results = await Promise.allSettled(
+            eligible.map(p => quitProfileSessions(p, findCard(p.id), { quiet: true }))
+        );
+        if (embeddedRemote && !embeddedRemote.configuration) {
+            closeEmbeddedRemote(false);
+        }
+        let disconnectedTotal = 0;
+        let okCount = 0;
+        const errors = [];
+        results.forEach((res, idx) => {
+            if (res.status === "fulfilled") {
+                okCount++;
+                disconnectedTotal += res.value;
+            } else {
+                errors.push(`${eligible[idx].name}: ${res.reason?.message || "failed"}`);
+            }
+        });
+        if (okCount === 0) {
+            showConfigurationMessage(errors.join("; ") || "Could not quit sessions.", true);
+        } else if (errors.length > 0) {
+            showConfigurationMessage(`Quit ${disconnectedTotal} session(s) on ${okCount} computer(s); failed on ${errors.join("; ")}`, true);
+        } else {
+            showConfigurationMessage(`Quit ${disconnectedTotal} active session(s) across ${okCount} computer(s).`);
+        }
+    } finally {
+        button.disabled = false;
     }
 });
 

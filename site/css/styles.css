@@ -303,6 +303,9 @@ h2 { margin-bottom: 0; font-size: 1.35rem; }
     cursor: progress;
 }
 .remote-button svg { width: 23px; height: 23px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
+.quit-sessions-button { display: inline-grid; place-items: center; color: var(--red); }
+.quit-sessions-button:disabled { opacity: 0.45; }
+.quit-sessions-button svg { width: 21px; height: 21px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
 .danger-button { color: var(--red); }
 .icon-button.is-loading { animation: rotate 900ms linear infinite; }
 .form-actions > [data-action="config"] {
