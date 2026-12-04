@@ -22,6 +22,9 @@
     --overview-bg: #173d2d;
     --lime: #b8e45d;
     --red: #c64d44;
+    --danger-cta-bg: #c62828;
+    --danger-cta-bg-hover: #a81f1f;
+    --danger-cta-fg: #ffffff;
     --shadow: 0 18px 45px rgba(26, 48, 37, 0.11);
     --focus-ring: rgba(23, 61, 45, 0.28);
     --body-grid: rgba(23, 61, 45, 0.035);
@@ -57,6 +60,9 @@ html[data-theme="dark"] {
     --overview-bg: #132c20;
     --lime: #a5d94d;
     --red: #e57a71;
+    --danger-cta-bg: #c62828;
+    --danger-cta-bg-hover: #dc3535;
+    --danger-cta-fg: #ffffff;
     --shadow: 0 18px 45px rgba(0, 0, 0, 0.48);
     --focus-ring: rgba(136, 223, 176, 0.38);
     --body-grid: rgba(136, 223, 176, 0.04);
@@ -93,6 +99,9 @@ html[data-theme="dark"] {
         --overview-bg: #132c20;
         --lime: #a5d94d;
         --red: #e57a71;
+        --danger-cta-bg: #c62828;
+        --danger-cta-bg-hover: #dc3535;
+        --danger-cta-fg: #ffffff;
         --shadow: 0 18px 45px rgba(0, 0, 0, 0.48);
         --focus-ring: rgba(136, 223, 176, 0.38);
         --body-grid: rgba(136, 223, 176, 0.04);
@@ -183,7 +192,7 @@ h2 { margin-bottom: 0; font-size: 1.35rem; }
 .computer-add-tools { max-width: 540px; margin: 18px auto 0; }
 .computer-add-tools button { flex: 1 1 160px; }
 .profile-transfer-row { grid-column: 1 / -1; margin: 0 0 18px; }
-.vault-panel, #transfer-dialog, #biometric-dialog {
+.vault-panel, #transfer-dialog, #biometric-dialog, #reset-vault-dialog {
     padding: 24px;
     border: 1px solid var(--line);
     border-radius: 8px;
@@ -191,14 +200,64 @@ h2 { margin-bottom: 0; font-size: 1.35rem; }
     color: var(--ink);
     box-shadow: var(--shadow);
 }
-.vault-panel h2, #transfer-dialog h2, #biometric-dialog h2 { margin-bottom: 14px; }
-.vault-panel form, #transfer-form, #biometric-form { display: grid; gap: 16px; }
+.vault-panel h2, #transfer-dialog h2, #biometric-dialog h2, #reset-vault-dialog h2 { margin-bottom: 14px; }
+.vault-panel form, #transfer-form, #biometric-form, #reset-vault-form { display: grid; gap: 16px; }
 #biometric-unlock { width: 100%; margin-top: 12px; }
-#transfer-form .configuration-tools, #biometric-form .configuration-tools { margin: 0; }
-.vault-panel label, #transfer-form label, #biometric-form label { display: grid; gap: 7px; font-size: 0.83rem; font-weight: 700; }
-.vault-panel p, #transfer-dialog p, #biometric-dialog p { line-height: 1.5; overflow-wrap: anywhere; }
-#transfer-dialog, #biometric-dialog { width: min(540px, calc(100% - 32px)); max-height: calc(100% - 32px); overflow: auto; }
-#transfer-dialog::backdrop, #biometric-dialog::backdrop { background: var(--backdrop); }
+#transfer-form .configuration-tools, #biometric-form .configuration-tools, #reset-vault-form .configuration-tools { margin: 0; }
+.vault-panel label, #transfer-form label, #biometric-form label, #reset-vault-form label { display: grid; gap: 7px; font-size: 0.83rem; font-weight: 700; }
+.vault-panel p, #transfer-dialog p, #biometric-dialog p, #reset-vault-dialog p { line-height: 1.5; overflow-wrap: anywhere; }
+#transfer-dialog, #biometric-dialog, #reset-vault-dialog { width: min(540px, calc(100% - 32px)); max-height: calc(100% - 32px); overflow: auto; }
+#transfer-dialog::backdrop, #biometric-dialog::backdrop, #reset-vault-dialog::backdrop { background: var(--backdrop); }
+.vault-reset-section {
+    margin-top: 22px;
+    padding-top: 18px;
+    border-top: 1px solid var(--line);
+}
+.danger-cta-button {
+    width: 100%;
+    min-height: 54px;
+    padding: 14px 18px;
+    border-radius: 8px;
+    background: var(--danger-cta-bg);
+    color: var(--danger-cta-fg);
+    font-size: 0.96rem;
+    font-weight: 800;
+    line-height: 1.3;
+    overflow-wrap: anywhere;
+    transition: background 140ms ease;
+}
+.danger-cta-button:hover:not(:disabled) {
+    background: var(--danger-cta-bg-hover);
+}
+#reset-vault-form .danger-cta-button {
+    width: auto;
+    min-height: 48px;
+    padding: 12px 16px;
+    font-size: 0.88rem;
+}
+#reset-vault-form .checkbox-confirm {
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+    padding: 12px 14px;
+    border: 1px solid rgba(198, 77, 68, 0.35);
+    border-radius: 6px;
+    background: var(--surface-danger);
+    font-size: 0.85rem;
+    font-weight: 600;
+    line-height: 1.45;
+    cursor: pointer;
+}
+#reset-vault-form .checkbox-confirm input[type="checkbox"] {
+    flex: 0 0 auto;
+    width: 22px;
+    height: 22px;
+    min-height: 22px;
+    padding: 0;
+    margin: 1px 0 0;
+    accent-color: var(--danger-cta-bg);
+    cursor: pointer;
+}
 .form-message.is-error { color: var(--red); }
 .vault-security-tools { max-width: 540px; margin-inline: auto; }
 .vault-security-tools button { flex: 1 1 220px; }

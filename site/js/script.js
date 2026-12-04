@@ -55,6 +55,14 @@ const biometricDialog = document.getElementById("biometric-dialog");
 const biometricForm = document.getElementById("biometric-form");
 const biometricPassword = document.getElementById("biometric-password");
 const biometricMessage = document.getElementById("biometric-message");
+const vaultResetSection = document.getElementById("vault-reset-section");
+const resetVaultButton = document.getElementById("reset-vault");
+const resetVaultDialog = document.getElementById("reset-vault-dialog");
+const resetVaultForm = document.getElementById("reset-vault-form");
+const resetVaultAgree = document.getElementById("reset-vault-agree");
+const resetVaultConfirm = document.getElementById("reset-vault-confirm");
+const resetVaultCancel = document.getElementById("reset-vault-cancel");
+const resetVaultMessage = document.getElementById("reset-vault-message");
 let transferMode = "export";
 let transferProfileId = null;
 let transferTrigger;
@@ -262,6 +270,19 @@ function forgetBiometricMetadata() {
     });
 }
 
+function clearAllSettings() {
+    return new Promise((resolve, reject) => {
+        const transaction = database.transaction(STORE_NAME, "readwrite");
+        transaction.objectStore(STORE_NAME).clear();
+        transaction.oncomplete = () => {
+            clearVaultGraceState();
+            resolve();
+        };
+        transaction.onabort = () => reject(transaction.error || new Error("Saved settings could not be deleted."));
+        transaction.onerror = () => reject(transaction.error);
+    });
+}
+
 function rememberRemoteHost(profileId, host) {
     return new Promise((resolve, reject) => {
         const transaction = database.transaction(STORE_NAME, "readwrite");
@@ -421,12 +442,27 @@ async function getBiometricCapability() {
     }
 }
 
+function configureVaultUi() {
+    document.getElementById("vault-description").textContent = creatingVault
+        ? "Create a settings passphrase of at least 6 characters to encrypt this browser's saved computers and control passwords. Existing settings will be migrated. The passphrase is never saved and cannot be recovered."
+        : "Unlock this browser's encrypted computers with your settings passphrase. The passphrase is never saved; it is separate from your ESP32 control password.";
+    document.getElementById("vault-submit").textContent = creatingVault ? "Encrypt settings" : "Unlock settings";
+    document.getElementById("vault-confirm-label").hidden = !creatingVault;
+    vaultConfirm.required = creatingVault;
+    vaultPassword.autocomplete = creatingVault ? "new-password" : "current-password";
+    if (vaultResetSection && !vaultForm.hidden) {
+        vaultResetSection.hidden = creatingVault;
+    }
+}
+
 function showVaultForm(message = "") {
     vaultPanel.hidden = false;
     vaultForm.hidden = false;
     dashboard.hidden = true;
     lockSettingsButton.hidden = true;
-    biometricUnlockButton.hidden = !biometricMetadata || !biometricSupported;
+    configureVaultUi();
+    if (vaultResetSection) vaultResetSection.hidden = creatingVault;
+    biometricUnlockButton.hidden = creatingVault || !biometricMetadata || !biometricSupported;
     enableBiometricButton.hidden = true;
     removeBiometricButton.hidden = true;
     vaultMessage.textContent = message;
@@ -437,10 +473,13 @@ function activateVault(unlocked, expectedEpoch) {
     expireHiddenVault();
     if (!unlocked || expectedEpoch !== vaultEpoch) return false;
     cancelHiddenVaultLock();
+    creatingVault = false;
+    configureVaultUi();
     vaultKey = unlocked.key;
     vaultSalt = unlocked.salt;
     profiles = unlocked.profiles;
     vaultPanel.hidden = true;
+    if (vaultResetSection) vaultResetSection.hidden = true;
     dashboard.hidden = false;
     lockSettingsButton.hidden = false;
     enableBiometricButton.hidden = !biometricSupported || Boolean(biometricMetadata);
@@ -460,7 +499,7 @@ function activateVault(unlocked, expectedEpoch) {
     return true;
 }
 
-function clearActiveVault() {
+function clearActiveVault({ keepResetDialog = false } = {}) {
     cancelHiddenVaultLock();
     vaultEpoch += 1;
     biometricEnrollmentPending = false;
@@ -477,6 +516,7 @@ function clearActiveVault() {
     transferFile.value = "";
     if (transferDialog.open) transferDialog.close();
     if (biometricDialog.open) biometricDialog.close();
+    if (!keepResetDialog && resetVaultDialog?.open) resetVaultDialog.close();
 }
 
 function lockVaultForLifecycle({ preserveGrace = false } = {}) {
@@ -2345,6 +2385,83 @@ lockSettingsButton.addEventListener("click", async () => {
     }
 });
 
+resetVaultButton?.addEventListener("click", () => {
+    if (creatingVault) return;
+    resetVaultForm.reset();
+    resetVaultAgree.checked = false;
+    resetVaultConfirm.disabled = true;
+    resetVaultMessage.textContent = "";
+    resetVaultMessage.classList.remove("is-error");
+    resetVaultDialog.showModal();
+    resetVaultCancel.focus();
+});
+
+resetVaultAgree?.addEventListener("change", () => {
+    resetVaultConfirm.disabled = !resetVaultAgree.checked;
+});
+
+resetVaultCancel?.addEventListener("click", () => {
+    if (!resetVaultForm.hasAttribute("aria-busy")) resetVaultDialog.close();
+});
+
+resetVaultDialog?.addEventListener("cancel", event => {
+    if (resetVaultForm.hasAttribute("aria-busy")) event.preventDefault();
+});
+
+resetVaultDialog?.addEventListener("close", () => {
+    resetVaultForm.reset();
+    resetVaultAgree.checked = false;
+    resetVaultConfirm.disabled = true;
+    resetVaultMessage.textContent = "";
+    resetVaultMessage.classList.remove("is-error");
+    if (creatingVault) {
+        vaultPassword.focus();
+    } else if (resetVaultButton?.isConnected && !vaultResetSection?.hidden) {
+        resetVaultButton.focus();
+    }
+});
+
+resetVaultForm?.addEventListener("submit", async event => {
+    event.preventDefault();
+    if (!resetVaultAgree.checked) {
+        resetVaultMessage.textContent = "Please confirm that you agree to delete the passphrase and all saved settings.";
+        resetVaultMessage.classList.add("is-error");
+        return;
+    }
+    resetVaultForm.setAttribute("aria-busy", "true");
+    resetVaultAgree.disabled = true;
+    resetVaultConfirm.disabled = true;
+    resetVaultCancel.disabled = true;
+    resetVaultButton.disabled = true;
+    resetVaultMessage.textContent = "Clearing passphrase and saved settings...";
+    resetVaultMessage.classList.remove("is-error");
+    try {
+        await saveQueue.catch(() => {});
+        clearActiveVault({ keepResetDialog: true });
+        if (!database) database = await openDatabase();
+        await clearAllSettings();
+        biometricMetadata = null;
+        biometricAutoUnlockAttempted = false;
+        openSettingsProfileId = null;
+        remoteStates.clear();
+        remoteStreams.clear();
+        requestsInFlight.clear();
+        creatingVault = true;
+        showVaultForm("Passphrase and all saved settings have been deleted. Create a new passphrase to set up ESP Wake again.");
+        resetVaultDialog.close();
+        vaultPassword.focus();
+    } catch (error) {
+        resetVaultMessage.textContent = error.message || "Saved settings could not be deleted.";
+        resetVaultMessage.classList.add("is-error");
+    } finally {
+        resetVaultForm.removeAttribute("aria-busy");
+        resetVaultAgree.disabled = false;
+        resetVaultConfirm.disabled = !resetVaultAgree.checked;
+        resetVaultCancel.disabled = false;
+        resetVaultButton.disabled = false;
+    }
+});
+
 async function startRemoteBroker(parameters) {
     const origin = "https://taducanh1605.github.io";
     const nonce = parameters.get("nonce");
@@ -2410,19 +2527,14 @@ syncThemeUi({ notifyFrame: false });
             return;
         }
         creatingVault = await readSetting("encryptedProfiles") === null;
-        document.getElementById("vault-description").textContent = creatingVault
-            ? "Create a settings passphrase of at least 6 characters to encrypt this browser's saved computers and control passwords. Existing settings will be migrated. The passphrase is never saved and cannot be recovered."
-            : "Unlock this browser's encrypted computers with your settings passphrase. The passphrase is never saved; it is separate from your ESP32 control password.";
-        document.getElementById("vault-submit").textContent = creatingVault ? "Encrypt settings" : "Unlock settings";
-        document.getElementById("vault-confirm-label").hidden = !creatingVault;
-        vaultConfirm.required = creatingVault;
-        vaultPassword.autocomplete = creatingVault ? "new-password" : "current-password";
+        configureVaultUi();
         const rememberedProfiles = creatingVault ? null : await loadRememberedProfiles();
         if (rememberedProfiles) {
             activateVault({ key: vaultKey, salt: vaultSalt, profiles: rememberedProfiles }, vaultEpoch);
             return;
         }
         vaultForm.hidden = false;
+        if (vaultResetSection) vaultResetSection.hidden = creatingVault;
         biometricUnlockButton.hidden = !biometricMetadata || !biometricSupported;
         if (!biometricSupported) {
             vaultMessage.textContent = `${capability.reason} Your settings passphrase remains available.`;

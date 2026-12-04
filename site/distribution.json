@@ -1,19 +1,19 @@
 {
   "schema": 1,
   "product": "espwake-pwa",
-  "version": 51,
-  "cacheName": "esp-wake-shell-v51-9bc5f19528d0be97",
+  "version": 52,
+  "cacheName": "esp-wake-shell-v52-e9bb085e38d53eea",
   "files": {
-    "css/styles.css": "2159220af043600e3303f45de112b3b45650c9318cfa33a37a59ad18ad9c3439",
+    "css/styles.css": "3b6577a4cd93ae6c24f0ffcd319c4558267e81efe1b36f2674ba3522a918ea75",
     "icons/esp-wake-192.png": "4d738c08fd901fd966c1e93bdbe557123b6b50791ed2bfa2165251a9ccce35d9",
     "icons/esp-wake-512.png": "97c7f2e0b1c46c2fd31f5b813bc4e952aca9023bdd9e4b70f4dcd40cc810a02b",
     "icons/power-button.png": "3b51f94797074d5b62a4c40c0efe130f6e512f28079a050a57ce87d4836fac13",
-    "index.html": "8ae642d21213aad0eaa243409c8ad6939207acf2e2e643ad7e7e0b39f30b70c6",
+    "index.html": "96998e6089fc86956dbee710f233d1d1297110293ed8df8a2919c8774b8e3304",
     "js/encrypted-config.js": "36ca0b58ccf8f0b3b78e6d61ee19e01486942a5999d2db2993e4d24dd9d48aaf",
-    "js/script.js": "844d6b633ee472cc0c2e99975dfd7dad0615bacc57e631876875962b2a3e79be",
+    "js/script.js": "1e2cce74a758be43fc02167135d9fc6ffdf79f16f8d388f517bc632a2a40e00a",
     "js/theme.js": "ebf8fa8182b83ccac45cee811752a904862f06d3066986dc5d954d954d2d7221",
     "manifest.webmanifest": "cde337360cd14e556ea6d60088f116807c62e6c36916e848d37d953848ceeba0",
-    "service-worker.js": "d14b7b2396ca8b3d52c9f32bc2b679a80860280a10580abd92802579257f8bf0"
+    "service-worker.js": "3088d304d02e668524b63a202b89ee5ebedbb05ad4206231388fa1f1e66be81c"
   },
   "firmwareFiles": {
     "firmware/2026.11.11.2/esp32_wake_ota.bin": "532134934c17e224fe6b39b6f8e1106a3cbc1c1c2cf5b04e673b60dcffa9624f",

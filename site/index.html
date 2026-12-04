@@ -13,7 +13,7 @@
     <link rel="manifest" href="manifest.webmanifest?v=3">
     <link rel="icon" href="icons/esp-wake-192.png?v=3" type="image/png">
     <link rel="apple-touch-icon" href="icons/esp-wake-192.png?v=3">
-    <link rel="stylesheet" href="css/styles.css?v=20261202-quit1">
+    <link rel="stylesheet" href="css/styles.css?v=20261204-reset1">
 </head>
 <body>
     <main class="app-shell">
@@ -42,6 +42,9 @@
             </form>
             <button id="biometric-unlock" class="add-button" type="button" hidden>Unlock with device authenticator</button>
             <p id="vault-message" class="form-message" role="status" aria-live="polite"></p>
+            <div id="vault-reset-section" class="vault-reset-section" hidden>
+                <button id="reset-vault" class="danger-cta-button" type="button">Forgot passphrase? Reset passphrase &amp; delete all settings</button>
+            </div>
         </section>
 
         <section id="dashboard" aria-label="Computers" hidden>
@@ -115,6 +118,22 @@
             <div class="configuration-tools">
                 <button id="biometric-submit" class="add-button" type="submit">Continue</button>
                 <button id="biometric-cancel" class="add-button" type="button">Cancel</button>
+            </div>
+        </form>
+    </dialog>
+
+    <dialog id="reset-vault-dialog" aria-labelledby="reset-vault-title" aria-describedby="reset-vault-description">
+        <form id="reset-vault-form">
+            <h2 id="reset-vault-title">Reset passphrase and delete all settings?</h2>
+            <p id="reset-vault-description">If you forgot your settings passphrase, your encrypted settings cannot be recovered. Resetting will permanently delete your passphrase, all saved computers, ESP32 addresses and control passwords, device identities, and device authenticator data stored in this browser. Your ESP32 devices themselves will not be changed.</p>
+            <label class="checkbox-confirm">
+                <input id="reset-vault-agree" type="checkbox">
+                <span>I understand and agree to permanently delete the passphrase and all saved settings in this browser.</span>
+            </label>
+            <p id="reset-vault-message" class="form-message" role="status" aria-live="polite"></p>
+            <div class="configuration-tools">
+                <button id="reset-vault-confirm" class="danger-cta-button" type="submit" disabled>Delete passphrase &amp; all settings</button>
+                <button id="reset-vault-cancel" class="add-button" type="button">Cancel</button>
             </div>
         </form>
     </dialog>
@@ -203,6 +222,6 @@
     
     <script src="js/theme.js?v=20261127-dark1"></script>
     <script src="js/encrypted-config.js?v=20261111-ready3"></script>
-    <script src="js/script.js?v=20261202-quit1"></script>
+    <script src="js/script.js?v=20261204-reset1"></script>
 </body>
 </html>
