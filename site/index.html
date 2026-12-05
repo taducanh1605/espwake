@@ -13,7 +13,7 @@
     <link rel="manifest" href="manifest.webmanifest?v=3">
     <link rel="icon" href="icons/esp-wake-192.png?v=3" type="image/png">
     <link rel="apple-touch-icon" href="icons/esp-wake-192.png?v=3">
-    <link rel="stylesheet" href="css/styles.css?v=20261204-reset1">
+    <link rel="stylesheet" href="css/styles.css?v=20261205-ui1">
 </head>
 <body>
     <main class="app-shell">
@@ -42,9 +42,6 @@
             </form>
             <button id="biometric-unlock" class="add-button" type="button" hidden>Unlock with device authenticator</button>
             <p id="vault-message" class="form-message" role="status" aria-live="polite"></p>
-            <div id="vault-reset-section" class="vault-reset-section" hidden>
-                <button id="reset-vault" class="danger-cta-button" type="button">Forgot passphrase? Reset passphrase &amp; delete all settings</button>
-            </div>
         </section>
 
         <section id="dashboard" aria-label="Computers" hidden>
@@ -122,22 +119,6 @@
         </form>
     </dialog>
 
-    <dialog id="reset-vault-dialog" aria-labelledby="reset-vault-title" aria-describedby="reset-vault-description">
-        <form id="reset-vault-form">
-            <h2 id="reset-vault-title">Reset passphrase and delete all settings?</h2>
-            <p id="reset-vault-description">If you forgot your settings passphrase, your encrypted settings cannot be recovered. Resetting will permanently delete your passphrase, all saved computers, ESP32 addresses and control passwords, device identities, and device authenticator data stored in this browser. Your ESP32 devices themselves will not be changed.</p>
-            <label class="checkbox-confirm">
-                <input id="reset-vault-agree" type="checkbox">
-                <span>I understand and agree to permanently delete the passphrase and all saved settings in this browser.</span>
-            </label>
-            <p id="reset-vault-message" class="form-message" role="status" aria-live="polite"></p>
-            <div class="configuration-tools">
-                <button id="reset-vault-confirm" class="danger-cta-button" type="submit" disabled>Delete passphrase &amp; all settings</button>
-                <button id="reset-vault-cancel" class="add-button" type="button">Cancel</button>
-            </div>
-        </form>
-    </dialog>
-
     <template id="computer-template">
         <article class="computer-card">
             <header class="computer-header">
@@ -152,15 +133,15 @@
                     <button class="icon-button remote-button" data-action="remote" type="button" disabled aria-label="Open remote desktop" title="Waiting for Njk Host">
                         <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="13" rx="2"></rect><path d="M8 21h8M12 16v5"></path></svg>
                     </button>
-                    <button class="icon-button quit-sessions-button danger-button" data-action="quit-sessions" type="button" disabled aria-label="Quit active sessions" title="Quit active sessions on Njk Host">
-                        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="13" rx="2"></rect><path d="M9.5 7l5 5M14.5 7l-5 5M8 21h8M12 16v5"></path></svg>
-                    </button>
+                    <button class="icon-button" data-action="configure" type="button" aria-expanded="false" aria-label="Configure computer" title="Configure computer">⚙</button>
                     <details class="computer-menu">
                         <summary class="icon-button" aria-label="Computer actions" title="Computer actions">⋯</summary>
                         <div class="computer-menu-panel" role="group" aria-label="Computer actions">
                             <button class="icon-button order-button" data-action="move-up" type="button" aria-label="Move computer up" title="Move computer up">↑</button>
                             <button class="icon-button order-button" data-action="move-down" type="button" aria-label="Move computer down" title="Move computer down">↓</button>
-                            <button class="icon-button" data-action="configure" type="button" aria-expanded="false" aria-label="Configure computer" title="Configure computer">⚙</button>
+                            <button class="icon-button quit-sessions-button danger-button" data-action="quit-sessions" type="button" disabled aria-label="Quit active sessions" title="Quit active sessions on Njk Host">
+                                <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="13" rx="2"></rect><path d="M9.5 7l5 5M14.5 7l-5 5M8 21h8M12 16v5"></path></svg>
+                            </button>
                         </div>
                     </details>
                 </div>
@@ -209,10 +190,10 @@
                     <button class="add-button" data-action="export" type="button">Export this computer</button>
                 </div>
                 <div class="form-actions">
-                    <button class="primary-button" type="submit">💾</button>
+                    <button class="primary-button" type="submit" aria-label="Save settings" title="Save settings">💾 Save</button>
                     <button class="secondary-button" data-action="config" type="button" aria-label="Open ESP32 configuration" title="Open ESP32 configuration">🛠️</button>
-                    <button class="danger-button force-shutdown-button" data-action="force-shutdown" type="button">🔌</button>
-                    <button class="danger-button delete-button" data-action="delete" type="button">❌</button>
+                    <button class="danger-button force-shutdown-button" data-action="force-shutdown" type="button" aria-label="Force shutdown" title="Force shutdown">🔌 Force off</button>
+                    <button class="danger-button delete-button" data-action="delete" type="button" aria-label="Delete computer" title="Delete computer">❌ Delete</button>
                     <button class="icon-button" data-action="refresh" type="button" aria-label="Refresh status" title="Refresh status">↻</button>
                 </div>
                 <p class="form-message" data-role="message" role="status" aria-live="polite"></p>
@@ -220,8 +201,9 @@
         </article>
     </template>
     
+    <script src="js/gsap.min.js?v=20261205-ui1"></script>
     <script src="js/theme.js?v=20261127-dark1"></script>
     <script src="js/encrypted-config.js?v=20261111-ready3"></script>
-    <script src="js/script.js?v=20261204-reset1"></script>
+    <script src="js/script.js?v=20261205-ui1"></script>
 </body>
 </html>

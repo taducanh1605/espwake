@@ -55,14 +55,6 @@ const biometricDialog = document.getElementById("biometric-dialog");
 const biometricForm = document.getElementById("biometric-form");
 const biometricPassword = document.getElementById("biometric-password");
 const biometricMessage = document.getElementById("biometric-message");
-const vaultResetSection = document.getElementById("vault-reset-section");
-const resetVaultButton = document.getElementById("reset-vault");
-const resetVaultDialog = document.getElementById("reset-vault-dialog");
-const resetVaultForm = document.getElementById("reset-vault-form");
-const resetVaultAgree = document.getElementById("reset-vault-agree");
-const resetVaultConfirm = document.getElementById("reset-vault-confirm");
-const resetVaultCancel = document.getElementById("reset-vault-cancel");
-const resetVaultMessage = document.getElementById("reset-vault-message");
 let transferMode = "export";
 let transferProfileId = null;
 let transferTrigger;
@@ -270,19 +262,6 @@ function forgetBiometricMetadata() {
     });
 }
 
-function clearAllSettings() {
-    return new Promise((resolve, reject) => {
-        const transaction = database.transaction(STORE_NAME, "readwrite");
-        transaction.objectStore(STORE_NAME).clear();
-        transaction.oncomplete = () => {
-            clearVaultGraceState();
-            resolve();
-        };
-        transaction.onabort = () => reject(transaction.error || new Error("Saved settings could not be deleted."));
-        transaction.onerror = () => reject(transaction.error);
-    });
-}
-
 function rememberRemoteHost(profileId, host) {
     return new Promise((resolve, reject) => {
         const transaction = database.transaction(STORE_NAME, "readwrite");
@@ -442,27 +421,12 @@ async function getBiometricCapability() {
     }
 }
 
-function configureVaultUi() {
-    document.getElementById("vault-description").textContent = creatingVault
-        ? "Create a settings passphrase of at least 6 characters to encrypt this browser's saved computers and control passwords. Existing settings will be migrated. The passphrase is never saved and cannot be recovered."
-        : "Unlock this browser's encrypted computers with your settings passphrase. The passphrase is never saved; it is separate from your ESP32 control password.";
-    document.getElementById("vault-submit").textContent = creatingVault ? "Encrypt settings" : "Unlock settings";
-    document.getElementById("vault-confirm-label").hidden = !creatingVault;
-    vaultConfirm.required = creatingVault;
-    vaultPassword.autocomplete = creatingVault ? "new-password" : "current-password";
-    if (vaultResetSection && !vaultForm.hidden) {
-        vaultResetSection.hidden = creatingVault;
-    }
-}
-
 function showVaultForm(message = "") {
     vaultPanel.hidden = false;
     vaultForm.hidden = false;
     dashboard.hidden = true;
     lockSettingsButton.hidden = true;
-    configureVaultUi();
-    if (vaultResetSection) vaultResetSection.hidden = creatingVault;
-    biometricUnlockButton.hidden = creatingVault || !biometricMetadata || !biometricSupported;
+    biometricUnlockButton.hidden = !biometricMetadata || !biometricSupported;
     enableBiometricButton.hidden = true;
     removeBiometricButton.hidden = true;
     vaultMessage.textContent = message;
@@ -473,13 +437,10 @@ function activateVault(unlocked, expectedEpoch) {
     expireHiddenVault();
     if (!unlocked || expectedEpoch !== vaultEpoch) return false;
     cancelHiddenVaultLock();
-    creatingVault = false;
-    configureVaultUi();
     vaultKey = unlocked.key;
     vaultSalt = unlocked.salt;
     profiles = unlocked.profiles;
     vaultPanel.hidden = true;
-    if (vaultResetSection) vaultResetSection.hidden = true;
     dashboard.hidden = false;
     lockSettingsButton.hidden = false;
     enableBiometricButton.hidden = !biometricSupported || Boolean(biometricMetadata);
@@ -499,7 +460,7 @@ function activateVault(unlocked, expectedEpoch) {
     return true;
 }
 
-function clearActiveVault({ keepResetDialog = false } = {}) {
+function clearActiveVault() {
     cancelHiddenVaultLock();
     vaultEpoch += 1;
     biometricEnrollmentPending = false;
@@ -516,7 +477,6 @@ function clearActiveVault({ keepResetDialog = false } = {}) {
     transferFile.value = "";
     if (transferDialog.open) transferDialog.close();
     if (biometricDialog.open) biometricDialog.close();
-    if (!keepResetDialog && resetVaultDialog?.open) resetVaultDialog.close();
 }
 
 function lockVaultForLifecycle({ preserveGrace = false } = {}) {
@@ -992,17 +952,78 @@ function cardPart(card, role) {
     return card.querySelector(`[data-role="${role}"]`);
 }
 
-function setSettingsVisible(card, visible) {
+function prefersReducedMotion() {
+    return typeof window !== "undefined" && typeof window.matchMedia === "function" &&
+        window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+}
+
+function closeComputerMenu(menu, { immediate = false } = {}) {
+    if (!menu || !menu.open) return;
+    const panel = menu.querySelector(".computer-menu-panel");
+    if (immediate || !panel || typeof gsap === "undefined" || prefersReducedMotion()) {
+        if (panel && typeof gsap !== "undefined") gsap.killTweensOf(panel);
+        menu.removeAttribute("open");
+        if (panel && typeof gsap !== "undefined") gsap.set(panel, { clearProps: "transform,opacity" });
+        return;
+    }
+    if (menu.dataset.closing === "1") return;
+    menu.dataset.closing = "1";
+    gsap.killTweensOf(panel);
+    gsap.to(panel, {
+        opacity: 0,
+        y: -6,
+        scale: 0.96,
+        duration: 0.16,
+        ease: "power2.in",
+        onComplete: () => {
+            delete menu.dataset.closing;
+            menu.removeAttribute("open");
+            gsap.set(panel, { clearProps: "transform,opacity" });
+        },
+    });
+}
+
+function setSettingsVisible(card, visible, { immediate = false } = {}) {
     const form = cardPart(card, "settings-form");
     const configureButton = card.querySelector('[data-action="configure"]');
-    form.hidden = !visible;
-    form.classList.remove(!visible ? "show" : "hide")
-    form.classList.add(!visible ? "hide" : "show")
     configureButton.setAttribute("aria-expanded", String(visible));
     configureButton.textContent = visible ? "×" : "⚙";
     configureButton.setAttribute("aria-label", visible ? "Close computer settings" : "Configure computer");
     configureButton.title = visible ? "Close computer settings" : "Configure computer";
     configureButton.classList.toggle("danger-button", visible);
+    if (typeof gsap === "undefined" || immediate || prefersReducedMotion()) {
+        if (typeof gsap !== "undefined") gsap.killTweensOf(form);
+        form.hidden = !visible;
+        if (typeof gsap !== "undefined") gsap.set(form, { clearProps: "height,opacity,overflow" });
+        return;
+    }
+    gsap.killTweensOf(form);
+    if (visible) {
+        form.hidden = false;
+        const targetHeight = form.scrollHeight;
+        gsap.fromTo(form,
+            { height: 0, opacity: 0, overflow: "hidden" },
+            {
+                height: targetHeight,
+                opacity: 1,
+                duration: 0.28,
+                ease: "power2.out",
+                clearProps: "height,opacity,overflow",
+            });
+    } else if (!form.hidden) {
+        gsap.fromTo(form,
+            { height: form.offsetHeight, opacity: 1, overflow: "hidden" },
+            {
+                height: 0,
+                opacity: 0,
+                duration: 0.22,
+                ease: "power2.in",
+                onComplete: () => {
+                    form.hidden = true;
+                    gsap.set(form, { clearProps: "height,opacity,overflow" });
+                },
+            });
+    }
 }
 
 async function request(profile, path, options = {}, baseUrl = profile.baseUrl, { signal } = {}) {
@@ -1128,7 +1149,7 @@ function renderProfiles() {
         identity.hidden = !profile.deviceHostname;
         card.querySelector('[data-action="move-up"]').disabled = index === 0;
         card.querySelector('[data-action="move-down"]').disabled = index === profiles.length - 1;
-        setSettingsVisible(card, profile.id === openSettingsProfileId);
+        setSettingsVisible(card, profile.id === openSettingsProfileId, { immediate: true });
         computersList.appendChild(card);
     });
 }
@@ -1649,7 +1670,9 @@ async function openRemoteDesktop(profile, card, button) {
             } catch (error) {
                 if (error.status !== 503 || Date.now() >= deadline || disposed) throw error;
                 cardPart(card, "message").textContent = "Waiting for the Windows helper to refresh remote access…";
-                loadingStatus.textContent = "Waiting for the Windows helper to refresh remote access. This can take up to 75 seconds.";
+                if (!embeddedRemote?.streamReady) {
+                    loadingStatus.textContent = "Waiting for the Windows helper to refresh remote access. This can take up to 75 seconds.";
+                }
                 await new Promise(resolve => setTimeout(resolve, 2500));
             }
         }
@@ -1679,6 +1702,10 @@ async function openRemoteDesktop(profile, card, button) {
         if (event.data?.type === "njk-embedded-return") { closeEmbeddedRemote(); return; }
         if (event.data?.type === "njk-embedded-session-state") {
             remoteSessionActive = Boolean(event.data.active);
+            if (remoteSessionActive && embeddedRemote && !embeddedRemote.configuration) {
+                embeddedRemote.streamReady = true;
+                loadingStatus.hidden = true;
+            }
             if (!remoteSessionActive && document.hidden && biometricMetadata && vaultKey && !biometricEnrollmentPending) {
                 scheduleHiddenVaultLock();
             } else if (remoteSessionActive) {
@@ -1819,8 +1846,8 @@ computersList.addEventListener("click", async (event) => {
     } else if (button.dataset.action === "refresh") {
         await refreshProfile(profile, { forceProbe: true });
     } else if (button.dataset.action === "configure") {
-        button.closest(".computer-menu")?.removeAttribute("open");
-        openSettingsProfileId = cardPart(card, "settings-form").hidden ? profile.id : null;
+        closeComputerMenu(card.querySelector(".computer-menu"), { immediate: true });
+        openSettingsProfileId = openSettingsProfileId === profile.id && !cardPart(card, "settings-form").hidden ? null : profile.id;
         setSettingsVisible(card, openSettingsProfileId === profile.id);
     } else if (button.dataset.action === "export") {
         openTransfer("export", profile.id, button);
@@ -1852,6 +1879,7 @@ computersList.addEventListener("click", async (event) => {
             }
         }
     } else if (button.dataset.action === "quit-sessions") {
+        closeComputerMenu(button.closest(".computer-menu"), { immediate: true });
         button.disabled = true;
         try {
             await quitProfileSessions(profile, card);
@@ -1933,6 +1961,40 @@ computersList.addEventListener("click", async (event) => {
             message.classList.add("is-error");
         }
     }
+});
+
+computersList.addEventListener("toggle", (event) => {
+    const menu = event.target.closest?.(".computer-menu");
+    if (!menu || !menu.open) return;
+    document.querySelectorAll(".computer-menu[open]").forEach((other) => {
+        if (other !== menu) closeComputerMenu(other, { immediate: true });
+    });
+    const panel = menu.querySelector(".computer-menu-panel");
+    if (!panel || typeof gsap === "undefined" || prefersReducedMotion()) return;
+    gsap.killTweensOf(panel);
+    gsap.fromTo(panel,
+        { opacity: 0, y: -6, scale: 0.96 },
+        { opacity: 1, y: 0, scale: 1, duration: 0.2, ease: "power2.out", clearProps: "transform,opacity" });
+}, true);
+
+computersList.addEventListener("click", (event) => {
+    const summary = event.target.closest(".computer-menu > summary");
+    if (!summary) return;
+    const menu = summary.closest(".computer-menu");
+    if (menu?.open && typeof gsap !== "undefined" && !prefersReducedMotion()) {
+        event.preventDefault();
+        closeComputerMenu(menu);
+    }
+});
+
+document.addEventListener("click", (event) => {
+    if (event.target.closest?.(".computer-menu")) return;
+    document.querySelectorAll(".computer-menu[open]").forEach((menu) => closeComputerMenu(menu));
+});
+
+document.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape") return;
+    document.querySelectorAll(".computer-menu[open]").forEach((menu) => closeComputerMenu(menu));
 });
 
 addComputerButton.addEventListener("click", async () => {
@@ -2385,83 +2447,6 @@ lockSettingsButton.addEventListener("click", async () => {
     }
 });
 
-resetVaultButton?.addEventListener("click", () => {
-    if (creatingVault) return;
-    resetVaultForm.reset();
-    resetVaultAgree.checked = false;
-    resetVaultConfirm.disabled = true;
-    resetVaultMessage.textContent = "";
-    resetVaultMessage.classList.remove("is-error");
-    resetVaultDialog.showModal();
-    resetVaultCancel.focus();
-});
-
-resetVaultAgree?.addEventListener("change", () => {
-    resetVaultConfirm.disabled = !resetVaultAgree.checked;
-});
-
-resetVaultCancel?.addEventListener("click", () => {
-    if (!resetVaultForm.hasAttribute("aria-busy")) resetVaultDialog.close();
-});
-
-resetVaultDialog?.addEventListener("cancel", event => {
-    if (resetVaultForm.hasAttribute("aria-busy")) event.preventDefault();
-});
-
-resetVaultDialog?.addEventListener("close", () => {
-    resetVaultForm.reset();
-    resetVaultAgree.checked = false;
-    resetVaultConfirm.disabled = true;
-    resetVaultMessage.textContent = "";
-    resetVaultMessage.classList.remove("is-error");
-    if (creatingVault) {
-        vaultPassword.focus();
-    } else if (resetVaultButton?.isConnected && !vaultResetSection?.hidden) {
-        resetVaultButton.focus();
-    }
-});
-
-resetVaultForm?.addEventListener("submit", async event => {
-    event.preventDefault();
-    if (!resetVaultAgree.checked) {
-        resetVaultMessage.textContent = "Please confirm that you agree to delete the passphrase and all saved settings.";
-        resetVaultMessage.classList.add("is-error");
-        return;
-    }
-    resetVaultForm.setAttribute("aria-busy", "true");
-    resetVaultAgree.disabled = true;
-    resetVaultConfirm.disabled = true;
-    resetVaultCancel.disabled = true;
-    resetVaultButton.disabled = true;
-    resetVaultMessage.textContent = "Clearing passphrase and saved settings...";
-    resetVaultMessage.classList.remove("is-error");
-    try {
-        await saveQueue.catch(() => {});
-        clearActiveVault({ keepResetDialog: true });
-        if (!database) database = await openDatabase();
-        await clearAllSettings();
-        biometricMetadata = null;
-        biometricAutoUnlockAttempted = false;
-        openSettingsProfileId = null;
-        remoteStates.clear();
-        remoteStreams.clear();
-        requestsInFlight.clear();
-        creatingVault = true;
-        showVaultForm("Passphrase and all saved settings have been deleted. Create a new passphrase to set up ESP Wake again.");
-        resetVaultDialog.close();
-        vaultPassword.focus();
-    } catch (error) {
-        resetVaultMessage.textContent = error.message || "Saved settings could not be deleted.";
-        resetVaultMessage.classList.add("is-error");
-    } finally {
-        resetVaultForm.removeAttribute("aria-busy");
-        resetVaultAgree.disabled = false;
-        resetVaultConfirm.disabled = !resetVaultAgree.checked;
-        resetVaultCancel.disabled = false;
-        resetVaultButton.disabled = false;
-    }
-});
-
 async function startRemoteBroker(parameters) {
     const origin = "https://taducanh1605.github.io";
     const nonce = parameters.get("nonce");
@@ -2527,14 +2512,19 @@ syncThemeUi({ notifyFrame: false });
             return;
         }
         creatingVault = await readSetting("encryptedProfiles") === null;
-        configureVaultUi();
+        document.getElementById("vault-description").textContent = creatingVault
+            ? "Create a settings passphrase of at least 6 characters to encrypt this browser's saved computers and control passwords. Existing settings will be migrated. The passphrase is never saved and cannot be recovered."
+            : "Unlock this browser's encrypted computers with your settings passphrase. The passphrase is never saved; it is separate from your ESP32 control password.";
+        document.getElementById("vault-submit").textContent = creatingVault ? "Encrypt settings" : "Unlock settings";
+        document.getElementById("vault-confirm-label").hidden = !creatingVault;
+        vaultConfirm.required = creatingVault;
+        vaultPassword.autocomplete = creatingVault ? "new-password" : "current-password";
         const rememberedProfiles = creatingVault ? null : await loadRememberedProfiles();
         if (rememberedProfiles) {
             activateVault({ key: vaultKey, salt: vaultSalt, profiles: rememberedProfiles }, vaultEpoch);
             return;
         }
         vaultForm.hidden = false;
-        if (vaultResetSection) vaultResetSection.hidden = creatingVault;
         biometricUnlockButton.hidden = !biometricMetadata || !biometricSupported;
         if (!biometricSupported) {
             vaultMessage.textContent = `${capability.reason} Your settings passphrase remains available.`;

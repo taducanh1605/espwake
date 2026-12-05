@@ -22,9 +22,6 @@
     --overview-bg: #173d2d;
     --lime: #b8e45d;
     --red: #c64d44;
-    --danger-cta-bg: #c62828;
-    --danger-cta-bg-hover: #a81f1f;
-    --danger-cta-fg: #ffffff;
     --shadow: 0 18px 45px rgba(26, 48, 37, 0.11);
     --focus-ring: rgba(23, 61, 45, 0.28);
     --body-grid: rgba(23, 61, 45, 0.035);
@@ -60,9 +57,6 @@ html[data-theme="dark"] {
     --overview-bg: #132c20;
     --lime: #a5d94d;
     --red: #e57a71;
-    --danger-cta-bg: #c62828;
-    --danger-cta-bg-hover: #dc3535;
-    --danger-cta-fg: #ffffff;
     --shadow: 0 18px 45px rgba(0, 0, 0, 0.48);
     --focus-ring: rgba(136, 223, 176, 0.38);
     --body-grid: rgba(136, 223, 176, 0.04);
@@ -99,9 +93,6 @@ html[data-theme="dark"] {
         --overview-bg: #132c20;
         --lime: #a5d94d;
         --red: #e57a71;
-        --danger-cta-bg: #c62828;
-        --danger-cta-bg-hover: #dc3535;
-        --danger-cta-fg: #ffffff;
         --shadow: 0 18px 45px rgba(0, 0, 0, 0.48);
         --focus-ring: rgba(136, 223, 176, 0.38);
         --body-grid: rgba(136, 223, 176, 0.04);
@@ -191,8 +182,8 @@ h2 { margin-bottom: 0; font-size: 1.35rem; }
 .configuration-tools button { flex: 1 1 160px; min-width: 0; overflow-wrap: anywhere; }
 .computer-add-tools { max-width: 540px; margin: 18px auto 0; }
 .computer-add-tools button { flex: 1 1 160px; }
-.profile-transfer-row { grid-column: 1 / -1; margin: 0 0 18px; }
-.vault-panel, #transfer-dialog, #biometric-dialog, #reset-vault-dialog {
+.profile-transfer-row { grid-column: 1 / -1; display: flex; justify-content: flex-start; margin: 0; }
+.vault-panel, #transfer-dialog, #biometric-dialog {
     padding: 24px;
     border: 1px solid var(--line);
     border-radius: 8px;
@@ -200,76 +191,27 @@ h2 { margin-bottom: 0; font-size: 1.35rem; }
     color: var(--ink);
     box-shadow: var(--shadow);
 }
-.vault-panel h2, #transfer-dialog h2, #biometric-dialog h2, #reset-vault-dialog h2 { margin-bottom: 14px; }
-.vault-panel form, #transfer-form, #biometric-form, #reset-vault-form { display: grid; gap: 16px; }
+.vault-panel h2, #transfer-dialog h2, #biometric-dialog h2 { margin-bottom: 14px; }
+.vault-panel form, #transfer-form, #biometric-form { display: grid; gap: 16px; }
 #biometric-unlock { width: 100%; margin-top: 12px; }
-#transfer-form .configuration-tools, #biometric-form .configuration-tools, #reset-vault-form .configuration-tools { margin: 0; }
-.vault-panel label, #transfer-form label, #biometric-form label, #reset-vault-form label { display: grid; gap: 7px; font-size: 0.83rem; font-weight: 700; }
-.vault-panel p, #transfer-dialog p, #biometric-dialog p, #reset-vault-dialog p { line-height: 1.5; overflow-wrap: anywhere; }
-#transfer-dialog, #biometric-dialog, #reset-vault-dialog { width: min(540px, calc(100% - 32px)); max-height: calc(100% - 32px); overflow: auto; }
-#transfer-dialog::backdrop, #biometric-dialog::backdrop, #reset-vault-dialog::backdrop { background: var(--backdrop); }
-.vault-reset-section {
-    margin-top: 22px;
-    padding-top: 18px;
-    border-top: 1px solid var(--line);
-}
-.danger-cta-button {
-    width: 100%;
-    min-height: 54px;
-    padding: 14px 18px;
-    border-radius: 8px;
-    background: var(--danger-cta-bg);
-    color: var(--danger-cta-fg);
-    font-size: 0.96rem;
-    font-weight: 800;
-    line-height: 1.3;
-    overflow-wrap: anywhere;
-    transition: background 140ms ease;
-}
-.danger-cta-button:hover:not(:disabled) {
-    background: var(--danger-cta-bg-hover);
-}
-#reset-vault-form .danger-cta-button {
-    width: auto;
-    min-height: 48px;
-    padding: 12px 16px;
-    font-size: 0.88rem;
-}
-#reset-vault-form .checkbox-confirm {
-    display: flex;
-    align-items: flex-start;
-    gap: 12px;
-    padding: 12px 14px;
-    border: 1px solid rgba(198, 77, 68, 0.35);
-    border-radius: 6px;
-    background: var(--surface-danger);
-    font-size: 0.85rem;
-    font-weight: 600;
-    line-height: 1.45;
-    cursor: pointer;
-}
-#reset-vault-form .checkbox-confirm input[type="checkbox"] {
-    flex: 0 0 auto;
-    width: 22px;
-    height: 22px;
-    min-height: 22px;
-    padding: 0;
-    margin: 1px 0 0;
-    accent-color: var(--danger-cta-bg);
-    cursor: pointer;
-}
+#transfer-form .configuration-tools, #biometric-form .configuration-tools { margin: 0; }
+.vault-panel label, #transfer-form label, #biometric-form label { display: grid; gap: 7px; font-size: 0.83rem; font-weight: 700; }
+.vault-panel p, #transfer-dialog p, #biometric-dialog p { line-height: 1.5; overflow-wrap: anywhere; }
+#transfer-dialog, #biometric-dialog { width: min(540px, calc(100% - 32px)); max-height: calc(100% - 32px); overflow: auto; }
+#transfer-dialog::backdrop, #biometric-dialog::backdrop { background: var(--backdrop); }
 .form-message.is-error { color: var(--red); }
 .vault-security-tools { max-width: 540px; margin-inline: auto; }
 .vault-security-tools button { flex: 1 1 220px; }
 
 .computer-card {
-    overflow: hidden;
+    position: relative;
+    min-width: 0;
     border: 1px solid var(--line-card);
     border-radius: 8px;
     background: var(--surface);
     box-shadow: var(--shadow);
 }
-.computer-header { padding: 18px 22px; flex-wrap: nowrap; }
+.computer-header { position: relative; z-index: 2; padding: 18px 22px; flex-wrap: nowrap; border-radius: 7px 7px 0 0; }
 .computer-identity { min-width: 0; flex: 1 1 auto; flex-wrap: nowrap; justify-content: flex-start; }
 .computer-identity h2 { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .card-tools { justify-content: flex-end; flex: 0 0 auto; flex-wrap: nowrap; gap: 8px; }
@@ -324,9 +266,10 @@ h2 { margin-bottom: 0; font-size: 1.35rem; }
 .computer-menu > summary::-webkit-details-marker { display: none; }
 .computer-menu-panel {
     position: absolute;
-    z-index: 3;
+    z-index: 8;
     top: calc(100% + 8px);
     right: 0;
+    max-width: calc(100vw - 32px);
     display: flex;
     gap: 6px;
     padding: 8px;
@@ -334,6 +277,7 @@ h2 { margin-bottom: 0; font-size: 1.35rem; }
     border-radius: 8px;
     background: var(--surface);
     box-shadow: var(--shadow);
+    transform-origin: top right;
 }
 .computer-menu-panel .icon-button { width: 40px; height: 40px; min-height: 40px; flex-basis: 40px; }
 .remote-button { display: inline-grid; place-items: center; background: var(--remote-bg); border-color: var(--remote-border); color: var(--remote-fg); }
@@ -397,8 +341,12 @@ h2 { margin-bottom: 0; font-size: 1.35rem; }
     column-gap: 24px;
     min-height: 176px;
     padding: 26px;
+    border-radius: 0 0 7px 7px;
     background: var(--overview-bg);
     color: #f6faf6;
+}
+.computer-card:has(.computer-settings:not([hidden])) .computer-overview {
+    border-radius: 0;
 }
 .device-summary { grid-area: summary; display: grid; justify-items: start; }
 .device-signal {
@@ -488,14 +436,12 @@ h2 { margin-bottom: 0; font-size: 1.35rem; }
     filter: none !important;
 }
 
-.computer-settings { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.6fr); gap: 0 16px; padding: 24px 26px 26px; }
+.computer-settings { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.6fr); gap: 16px 18px; padding: 24px 26px 26px; border-top: 1px solid var(--line); border-radius: 0 0 7px 7px; }
 .computer-settings > *, .device-summary, .computer-identity > * { min-width: 0; }
 .device-status, .last-updated, .form-message { overflow-wrap: anywhere; }
 .computer-settings label { display: grid; align-content: start; gap: 7px; font-size: 0.83rem; font-weight: 700; }
-.computer-settings label:nth-child(3), .password-storage-row, .form-actions, .form-message { grid-column: 1 / -1; }
-.computer-settings.hide { transform: scaleY(0); transform-origin: top; opacity: 0; transition: transform 0.3s ease, opacity 0.3s ease; max-height: 0; }
-.computer-settings.show { transform: scaleY(1); transform-origin: top; opacity: 1; transition: transform 0.8s ease, opacity 0.8s ease; }
-.password-field { position: relative; padding-block: 5px;}
+.password-field, .password-storage-row, .profile-transfer-row, .form-actions, .form-message { grid-column: 1 / -1; }
+.password-field { position: relative; padding-block: 0; }
 .password-label { display: inline-flex; align-items: center; gap: 6px; }
 .help-mark {
     display: inline-grid;
@@ -546,8 +492,8 @@ input, select {
     color: var(--ink);
 }
 input::placeholder { color: var(--placeholder); }
-.password-storage-row { display: flex; align-items: center; justify-content: flex-end; margin: 7px 0 18px; }
-.identity-controls { grid-column: 1 / -1; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 14px; margin: -4px 0 16px; color: var(--muted); font-size: 0.74rem; }
+.password-storage-row { display: flex; align-items: center; justify-content: flex-end; margin: 0; }
+.identity-controls { grid-column: 1 / -1; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 14px; margin: 0; color: var(--muted); font-size: 0.74rem; }
 .clear-password-button {
     flex: 0 0 auto;
     min-height: 38px;
@@ -559,10 +505,30 @@ input::placeholder { color: var(--placeholder); }
     font-size: 0.76rem;
     font-weight: 800;
 }
-.form-actions { justify-content: flex-start; flex-wrap: wrap; gap: 8px; }
+.form-actions { justify-content: flex-start; align-items: center; flex-wrap: wrap; gap: 10px; }
 .form-actions > button { min-width: 44px; max-width: 100%; overflow-wrap: anywhere; }
-.primary-button, .secondary-button, .force-shutdown-button, .delete-button {
-    padding: 8px 12px;
+.primary-button {
+    padding: 9px 14px;
+    border: 1px solid var(--cta-bg);
+    border-radius: 6px;
+    background: var(--cta-bg);
+    color: var(--cta-fg);
+    font-weight: 800;
+    font-size: 0.85rem;
+    line-height: 1.3;
+}
+.secondary-button {
+    padding: 9px 14px;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    background: var(--surface-muted);
+    color: var(--accent-ink);
+    font-weight: 800;
+    font-size: 0.85rem;
+    line-height: 1.3;
+}
+.force-shutdown-button, .delete-button {
+    padding: 9px 14px;
     border: 1px solid rgba(198, 77, 68, 0.34);
     border-radius: 6px;
     background: var(--surface-danger);
@@ -570,7 +536,7 @@ input::placeholder { color: var(--placeholder); }
     font-size: 0.85rem;
     line-height: 1.3;
 }
-.form-message { min-height: 20px; margin: 13px 0 0; color: var(--muted); font-size: 0.8rem; }
+.form-message { min-height: 20px; margin: 0; color: var(--muted); font-size: 0.8rem; }
 .form-message.is-error { color: var(--red); }
 .empty-state { padding: 48px 24px; border: 1px dashed var(--line-dashed); border-radius: 8px; text-align: center; }
 .empty-state p { margin-bottom: 0; color: var(--muted); }
@@ -602,8 +568,8 @@ input::placeholder { color: var(--placeholder); }
     .device-signal { justify-self: start; margin-bottom: 0; }
     .power-action { flex-basis: 112px; width: 112px; margin-inline: auto; }
     .device-summary { width: 100%; }
-    .computer-settings { grid-template-columns: 1fr; padding: 22px 18px 24px; }
-    .computer-settings label { grid-column: 1; margin-bottom: 16px; }
+    .computer-settings { grid-template-columns: 1fr; gap: 14px; padding: 20px 18px 22px; }
+    .computer-settings label { grid-column: 1; margin-bottom: 0; }
     .password-storage-row { align-items: stretch; flex-direction: column; }
     .form-actions, .configuration-tools { gap: 8px; }
     .form-actions .primary-button, .form-actions .secondary-button, .form-actions .force-shutdown-button, .form-actions .delete-button {
