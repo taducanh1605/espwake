@@ -27,6 +27,7 @@
     "firmware/2026.12.01.4/esp32_wake_ota.bin": "400e8b3c47f37537ee3b48d21af4e54b4a7a555fe83d3bbee28c7ed47beff198",
     "firmware/2026.12.01.5/esp32_wake_ota.bin": "151a95c342949fa677710ee736879f98707ead931cd7c9713ee36a58d582e1ba",
     "firmware/2026.12.05.1/esp32_wake_ota.bin": "4a41ed5bb8f47915e28db35e234e84634b410e32f2abe8d7624fe2c95cba7641",
-    "firmware/latest.json": "5d0a5fb216c03b061cf3b9c16a1064e2ba740c845357dff553a406475bfdca91"
+    "firmware/2026.12.07.1/esp32_wake_ota.bin": "59733afb3b2ae9c2d22950acd5a2b7f4438cb02f81c3756b24ebf39ad7e75d73",
+    "firmware/latest.json": "751e36fb3a4f42164ef2534c764a5df4d350450507e726a8127a53afd645c7b3"
   }
 }
