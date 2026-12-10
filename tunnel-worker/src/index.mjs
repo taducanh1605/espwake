@@ -19,6 +19,7 @@ const MAX_PIN_ATTEMPTS = 5;
 const MAX_REQUEST_BODY_BYTES = 1024;
 const CONNECT_GRACE_MS = 5000;
 const REQUEST_TIMEOUT_MS = 15_000;
+const MAX_INFLIGHT_REQUESTS = 4;
 const STORAGE_PAIR_KEY = "tunnel_pair_v1";
 const STORAGE_PIN_KEY = "tunnel_pin_v1";
 
@@ -565,6 +566,10 @@ export class Esp32TunnelRelay {
 
     const graceMs = Number.isFinite(this.env.CONNECT_GRACE_MS) ? this.env.CONNECT_GRACE_MS : CONNECT_GRACE_MS;
     const reqTimeoutMs = Number.isFinite(this.env.REQUEST_TIMEOUT_MS) ? this.env.REQUEST_TIMEOUT_MS : REQUEST_TIMEOUT_MS;
+
+    if (this.pendingRequests.size >= MAX_INFLIGHT_REQUESTS) {
+      return jsonResponse({ error: "esp32_busy" }, 429, corsHeaders());
+    }
 
     const ws = await this.waitForSocket(graceMs);
     if (!ws) {

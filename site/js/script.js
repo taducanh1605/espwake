@@ -5,6 +5,8 @@ const REQUEST_TIMEOUT_MS = 12000;
 const STATUS_REQUEST_TIMEOUT_MS = 45000;
 const STATUS_REQUEST_ATTEMPTS = 1;
 const IDENTITY_PROBE_TIMEOUT_MS = 15000;
+const HAPPY_EYEBALLS_HEADSTART_MS = 300;
+const MAX_EXTRA_URLS = 20;
 const ENDPOINT_REFRESH_MS = 300000;
 const HIDDEN_VAULT_GRACE_MS = 60000;
 const BIOMETRIC_GRACE_ID = "biometricGraceKey";
@@ -277,6 +279,7 @@ function createProfile(overrides = {}) {
         id: crypto.randomUUID?.() ?? `${Date.now()}-${Math.random()}`,
         name: "Computer",
         baseUrl: "",
+        extraUrls: [],
         password: "",
         deviceHostname: "",
         endpointCandidates: [],
@@ -284,6 +287,23 @@ function createProfile(overrides = {}) {
         identityUnsupported: false,
         ...overrides,
     };
+}
+
+function getConfiguredUrls(profile) {
+    const raw = [profile?.baseUrl, ...(Array.isArray(profile?.extraUrls) ? profile.extraUrls : [])];
+    const urls = [];
+    const seen = new Set();
+    for (const entry of raw) {
+        if (typeof entry !== "string" || !entry.trim()) continue;
+        try {
+            const normalized = normalizeBaseUrl(entry);
+            if (!seen.has(normalized)) {
+                seen.add(normalized);
+                urls.push(normalized);
+            }
+        } catch { /* Ignore invalid saved entries. */ }
+    }
+    return urls;
 }
 
 async function loadProfiles(password, expectedEpoch = vaultEpoch) {
@@ -304,16 +324,34 @@ async function loadProfiles(password, expectedEpoch = vaultEpoch) {
     const storedProfiles = await readSetting("profiles");
     let migrated;
     if (Array.isArray(storedProfiles)) {
-        migrated = storedProfiles.map(profile => ({
-            ...profile,
-            baseUrl: profile.baseUrl ? normalizeBaseUrl(profile.baseUrl) : "",
-            deviceHostname: (() => {
-                try { return profile.deviceHostname ? normalizeDeviceHostname(profile.deviceHostname) : ""; }
-                catch { return ""; }
-            })(),
-            endpointCandidates: Array.isArray(profile.endpointCandidates) ? profile.endpointCandidates : [],
-            endpointsUpdatedAt: Number.isFinite(profile.endpointsUpdatedAt) ? profile.endpointsUpdatedAt : 0,
-        }));
+        migrated = storedProfiles.map(profile => {
+            const baseUrl = profile.baseUrl ? normalizeBaseUrl(profile.baseUrl) : "";
+            const seen = new Set(baseUrl ? [baseUrl] : []);
+            const extraUrls = [];
+            if (Array.isArray(profile.extraUrls)) {
+                for (const entry of profile.extraUrls) {
+                    if (typeof entry !== "string" || !entry.trim()) continue;
+                    try {
+                        const normalized = normalizeBaseUrl(entry);
+                        if (!seen.has(normalized)) {
+                            seen.add(normalized);
+                            extraUrls.push(normalized);
+                        }
+                    } catch {}
+                }
+            }
+            return {
+                ...profile,
+                baseUrl,
+                extraUrls,
+                deviceHostname: (() => {
+                    try { return profile.deviceHostname ? normalizeDeviceHostname(profile.deviceHostname) : ""; }
+                    catch { return ""; }
+                })(),
+                endpointCandidates: Array.isArray(profile.endpointCandidates) ? profile.endpointCandidates : [],
+                endpointsUpdatedAt: Number.isFinite(profile.endpointsUpdatedAt) ? profile.endpointsUpdatedAt : 0,
+            };
+        });
     } else {
         if (storedProfiles !== null) throw new Error("Legacy settings are damaged; they have not been overwritten.");
         const oldBaseUrl = await readSetting("baseUrl");
@@ -711,7 +749,136 @@ async function fetchDeviceIdentity(baseUrl, { signal, timeoutMs = IDENTITY_PROBE
     }
 }
 
-async function raceVerifiedCandidates(candidateUrls, expectedHostname, { signal, onProbeFailure } = {}) {
+function classifyProbeFailure(url, error, elapsedMs, profile = null) {
+    let isHttps = false;
+    let isTunnel = false;
+    try {
+        const normalized = normalizeBaseUrl(url);
+        isHttps = new URL(normalized).protocol === "https:";
+        isTunnel = isKnownTunnelEndpoint(profile, normalized);
+    } catch {}
+    let kind = "other";
+    const pageIsHttps = typeof window !== "undefined" && window.location?.protocol === "https:";
+    if (!isHttps && pageIsHttps) kind = "mixed-content";
+    else if (error?.relayError) kind = "relay";
+    else if (error?.status !== undefined) kind = "http";
+    else if (error?.name === "AbortError" || error?.name === "TimeoutError") kind = "timeout";
+    else if (error?.name === "TypeError") kind = "tls-or-network";
+    return {
+        url,
+        ok: false,
+        elapsedMs,
+        kind,
+        status: error?.status,
+        relayError: error?.relayError || "",
+        code: error?.code || "",
+        isHttps,
+        isTunnel,
+    };
+}
+
+async function raceEndpointProbes(urls, probeFn, {
+    signal, preferredUrl = "", headStartMs = 0, profile = null, onProbeFailure,
+} = {}) {
+    const uniqueUrls = [...new Set(urls)];
+    if (!uniqueUrls.length) throw new Error("No endpoint candidates are available.");
+    let ordered = uniqueUrls;
+    if (preferredUrl && uniqueUrls.includes(preferredUrl)) {
+        ordered = [preferredUrl, ...uniqueUrls.filter(url => url !== preferredUrl)];
+    }
+
+    const raceController = new AbortController();
+    const onParentAbort = () => raceController.abort(signal.reason);
+    if (signal) {
+        if (signal.aborted) throw signal.reason;
+        signal.addEventListener("abort", onParentAbort, { once: true });
+    }
+
+    let settled = false;
+    let headStartTimer;
+    let fallbackStarted = false;
+    let completed = 0;
+    const failures = [];
+    const diagnostics = [];
+
+    return await new Promise((resolve, reject) => {
+        const cleanup = () => {
+            clearTimeout(headStartTimer);
+            signal?.removeEventListener("abort", onParentAbort);
+        };
+
+        const launchFallback = () => {
+            if (fallbackStarted || settled) return;
+            fallbackStarted = true;
+            ordered.slice(1).forEach(launch);
+        };
+
+        const launch = (url) => {
+            if (settled || raceController.signal.aborted) return;
+            const startedAt = Date.now();
+            Promise.resolve()
+                .then(() => probeFn(url, raceController.signal))
+                .then((value) => {
+                    if (settled) return;
+                    settled = true;
+                    cleanup();
+                    diagnostics.push({ url, ok: true, elapsedMs: Date.now() - startedAt });
+                    try { raceController.abort(); } catch {}
+                    resolve({ url, value, diagnostics });
+                })
+                .catch((error) => {
+                    if (settled) return;
+                    const elapsedMs = Date.now() - startedAt;
+                    if (signal?.aborted) {
+                        settled = true;
+                        cleanup();
+                        reject(signal.reason);
+                        return;
+                    }
+                    onProbeFailure?.(url, error);
+                    diagnostics.push(classifyProbeFailure(url, error, elapsedMs, profile));
+                    failures.push(error);
+                    completed += 1;
+
+                    if (headStartTimer && !fallbackStarted && url === ordered[0]) {
+                        clearTimeout(headStartTimer);
+                        headStartTimer = undefined;
+                        launchFallback();
+                    }
+
+                    if (completed >= ordered.length) {
+                        settled = true;
+                        cleanup();
+                        if (failures.length && failures.every(item => item?.code === "DEVICE_IDENTITY_MISMATCH")) {
+                            const mismatch = identityMismatchError();
+                            mismatch.diagnostics = diagnostics;
+                            reject(mismatch);
+                            return;
+                        }
+                        const aggregate = new Error("No reachable endpoint responded.");
+                        aggregate.cause = failures;
+                        aggregate.diagnostics = diagnostics;
+                        reject(aggregate);
+                    }
+                });
+        };
+
+        if (headStartMs > 0 && preferredUrl && ordered[0] === preferredUrl && ordered.length > 1) {
+            launch(ordered[0]);
+            headStartTimer = setTimeout(() => {
+                headStartTimer = undefined;
+                launchFallback();
+            }, headStartMs);
+        } else {
+            fallbackStarted = true;
+            ordered.forEach(launch);
+        }
+    });
+}
+
+async function raceVerifiedCandidates(candidateUrls, expectedHostname, {
+    signal, onProbeFailure, onDiagnostics, preferredUrl = "", headStartMs = 0, profile = null,
+} = {}) {
     expectedHostname = normalizeDeviceHostname(expectedHostname);
     const normalizedUrls = candidateUrls.flatMap(candidate => {
         try {
@@ -721,26 +888,31 @@ async function raceVerifiedCandidates(candidateUrls, expectedHostname, { signal,
     });
     const uniqueUrls = [...new Set(normalizedUrls)];
     if (!uniqueUrls.length) throw new Error("No HTTPS endpoint candidates are available.");
-    let identityMismatches = 0;
-    const failures = [];
-    for (const baseUrl of uniqueUrls) {
-        try {
-            const identity = await fetchDeviceIdentity(baseUrl, { signal });
+    try {
+        const winner = await raceEndpointProbes(uniqueUrls, async (baseUrl, probeSignal) => {
+            const identity = await fetchDeviceIdentity(baseUrl, { signal: probeSignal });
             if (normalizeDeviceHostname(identity.device_hostname) !== expectedHostname) {
-                identityMismatches++;
-                continue;
+                throw identityMismatchError();
             }
             return baseUrl;
-        } catch (error) {
-            onProbeFailure?.(baseUrl);
-            if (signal?.aborted) throw signal.reason;
-            failures.push(error);
-        }
+        }, {
+            signal,
+            preferredUrl: preferredUrl && uniqueUrls.includes(preferredUrl) ? preferredUrl : "",
+            headStartMs,
+            profile,
+            onProbeFailure,
+        });
+        onDiagnostics?.(winner.diagnostics);
+        return winner.url;
+    } catch (error) {
+        onDiagnostics?.(error.diagnostics || []);
+        if (error.code === "DEVICE_IDENTITY_MISMATCH") throw error;
+        if (signal?.aborted) throw signal.reason;
+        const wrapped = new Error("No reachable endpoint belongs to this ESP32. Check its hostname identity and network.");
+        wrapped.cause = error.cause;
+        wrapped.diagnostics = error.diagnostics;
+        throw wrapped;
     }
-    if (identityMismatches && identityMismatches === uniqueUrls.length) throw identityMismatchError();
-    const error = new Error("No reachable endpoint belongs to this ESP32. Check its hostname identity and network.");
-    error.cause = failures;
-    throw error;
 }
 
 async function refreshEndpointCandidates(profile, verifiedBaseUrl, { signal } = {}) {
@@ -770,42 +942,84 @@ async function updateEndpointInventory(profile, verifiedBaseUrl, { forceProbe = 
 async function resolveFastestEndpoint(profile, {
     forceProbe = false, signal, skipInventory = false, failedUrls = new Set(),
 } = {}) {
-    const configuredBaseUrl = normalizeBaseUrl(profile.baseUrl);
+    const configuredUrls = getConfiguredUrls(profile);
+    if (!configuredUrls.length) throw new Error("Enter an ESP32 address.");
+    const configuredBaseUrl = configuredUrls[0];
     let verifiedBaseUrl = "";
     if (!profile.deviceHostname) {
         if (profile.identityUnsupported && !forceProbe && profile.identityProbeAt &&
-            Date.now() - profile.identityProbeAt < ENDPOINT_REFRESH_MS) return configuredBaseUrl;
+            Date.now() - profile.identityProbeAt < ENDPOINT_REFRESH_MS) {
+            return profile.selectedEndpoint && configuredUrls.includes(profile.selectedEndpoint)
+                ? profile.selectedEndpoint : configuredBaseUrl;
+        }
         profile.identityProbeAt = Date.now();
+        const httpsUrls = configuredUrls.filter(url => {
+            try { return new URL(url).protocol === "https:"; } catch { return false; }
+        });
+        if (!httpsUrls.length) {
+            profile.identityUnsupported = true;
+            profile.selectedEndpoint = "";
+            profile.endpointCandidates = [];
+            profile.lastProbeDiagnostics = configuredUrls.map(url =>
+                classifyProbeFailure(url, Object.assign(new Error("HTTPS is required for ESP32 identity discovery."), { code: "IDENTITY_HTTPS_REQUIRED" }), 0, profile));
+            await saveProfiles();
+            return configuredBaseUrl;
+        }
         try {
-            const identity = await fetchDeviceIdentity(configuredBaseUrl, { signal });
-            bindDeviceIdentity(profile, identity);
-            verifiedBaseUrl = configuredBaseUrl;
+            const hasPreferred = !forceProbe && profile.selectedEndpoint && httpsUrls.includes(profile.selectedEndpoint);
+            const winner = await raceEndpointProbes(httpsUrls, async (url, probeSignal) => {
+                const identity = await fetchDeviceIdentity(url, { signal: probeSignal });
+                return { url, identity };
+            }, {
+                signal,
+                preferredUrl: hasPreferred ? profile.selectedEndpoint : "",
+                headStartMs: hasPreferred ? HAPPY_EYEBALLS_HEADSTART_MS : 0,
+                profile,
+            });
+            bindDeviceIdentity(profile, winner.value.identity);
+            verifiedBaseUrl = winner.url;
+            profile.lastProbeDiagnostics = winner.diagnostics;
             await saveProfiles();
         } catch (error) {
+            profile.lastProbeDiagnostics = error.diagnostics || [];
             if (signal?.aborted) throw signal.reason;
+            const causes = Array.isArray(error.cause) && error.cause.length ? error.cause : [error];
+            const legacyResponder = error.diagnostics?.find(d => d.status === 404 || d.status === 405);
+            const allLegacyCompatible = Boolean(legacyResponder) || causes.every(cause =>
+                cause?.status === 404 || cause?.status === 405 || cause?.name === "TypeError" ||
+                cause?.code === "IDENTITY_HTTPS_REQUIRED");
             // Old firmware's 404 lacks CORS headers, so browsers report a TypeError.
-            // Compatibility is restricted to the URL explicitly saved by the user.
-            if (error.status === 404 || error.status === 405 || error.name === "TypeError" ||
-                error.code === "IDENTITY_HTTPS_REQUIRED") {
+            // Compatibility is restricted to the URLs explicitly saved by the user.
+            if (allLegacyCompatible) {
                 profile.identityUnsupported = true;
-                profile.selectedEndpoint = "";
+                profile.selectedEndpoint = legacyResponder ? legacyResponder.url
+                    : (configuredUrls.includes(profile.selectedEndpoint) ? profile.selectedEndpoint : "");
                 profile.endpointCandidates = [];
-                console.warn("Identity unavailable; using only the configured URL for legacy compatibility.", error);
+                console.warn("Identity unavailable; using only configured URLs for legacy compatibility.", error);
                 await saveProfiles();
-                return configuredBaseUrl;
+                return profile.selectedEndpoint || configuredBaseUrl;
             }
-            throw error;
+            throw causes.length === 1 ? causes[0] : error;
         }
     }
 
     if (!verifiedBaseUrl) {
-        const cachedUrls = profile.endpointCandidates
+        const cachedUrls = (Array.isArray(profile.endpointCandidates) ? profile.endpointCandidates : [])
             .filter(candidate => candidate && typeof candidate.url === "string")
             .map(candidate => candidate.url);
-        const alternatives = [profile.selectedEndpoint, configuredBaseUrl, ...cachedUrls].filter(Boolean)
+        const alternatives = [profile.selectedEndpoint, ...configuredUrls, ...cachedUrls].filter(Boolean)
             .sort((left, right) => Number(failedUrls.has(normalizeBaseUrl(left))) - Number(failedUrls.has(normalizeBaseUrl(right))));
+        const normalizedSelected = profile.selectedEndpoint ? (() => {
+            try { return normalizeBaseUrl(profile.selectedEndpoint); } catch { return ""; }
+        })() : "";
+        const preferred = !forceProbe && normalizedSelected && !failedUrls.has(normalizedSelected) ? normalizedSelected : "";
         verifiedBaseUrl = await raceVerifiedCandidates(alternatives, profile.deviceHostname, {
-            signal, onProbeFailure: baseUrl => failedUrls.add(baseUrl),
+            signal,
+            preferredUrl: preferred,
+            headStartMs: preferred ? HAPPY_EYEBALLS_HEADSTART_MS : 0,
+            profile,
+            onProbeFailure: baseUrl => failedUrls.add(baseUrl),
+            onDiagnostics: diagnostics => { profile.lastProbeDiagnostics = diagnostics; },
         });
         profile.identityUnsupported = false;
     }
@@ -896,7 +1110,7 @@ if (streamStatusChannel) {
 }
 
 function withDeviceOperation(profile, operation) {
-    const key = normalizeBaseUrl(profile.baseUrl);
+    const key = getConfiguredUrls(profile)[0] || profile.id;
     const previous = deviceOperations.get(key) || Promise.resolve();
     const result = previous.then(operation);
     const settled = result.then(() => {}, () => {});
@@ -909,24 +1123,65 @@ function withDeviceOperation(profile, operation) {
 
 async function requestDevice(profile, path, { forceProbe = false, retryStatus = false } = {}) {
     return withDeviceOperation(profile, async () => {
+        const runRequest = async ({ signal, failedUrls } = {}) => {
+            const baseUrl = await resolveFastestEndpoint(profile, { forceProbe, signal, skipInventory: retryStatus, failedUrls });
+            const configuredUrls = getConfiguredUrls(profile);
+            if (profile.identityUnsupported && configuredUrls.length > 1) {
+                const preferred = !forceProbe && profile.selectedEndpoint && configuredUrls.includes(profile.selectedEndpoint)
+                    ? profile.selectedEndpoint : "";
+                try {
+                    const winner = await raceEndpointProbes(configuredUrls, (candidateUrl, probeSignal) =>
+                        request(profile, path, authenticatedRequestOptions(profile), candidateUrl, { signal: probeSignal }),
+                    {
+                        signal,
+                        preferredUrl: preferred,
+                        headStartMs: preferred ? HAPPY_EYEBALLS_HEADSTART_MS : 0,
+                        profile,
+                        onProbeFailure: url => failedUrls?.add(url),
+                    });
+                    if (profile.selectedEndpoint !== winner.url) {
+                        profile.selectedEndpoint = winner.url;
+                        await saveProfiles();
+                    }
+                    return { baseUrl: winner.url, response: winner.value };
+                } catch (error) {
+                    profile.lastProbeDiagnostics = error.diagnostics || [];
+                    const causes = Array.isArray(error.cause) ? error.cause : [];
+                    const authError = causes.find(c => c?.status === 401 || c?.status === 403);
+                    if (authError) {
+                        authError.cause = causes;
+                        authError.diagnostics = error.diagnostics;
+                        throw authError;
+                    }
+                    if (causes.length === 1) throw causes[0];
+                    throw error;
+                }
+            }
+            try {
+                const response = await request(profile, path, authenticatedRequestOptions(profile), baseUrl, { signal });
+                return { baseUrl, response };
+            } catch (error) {
+                profile.lastProbeDiagnostics = [classifyProbeFailure(baseUrl, error, 0, profile)];
+                throw error;
+            }
+        };
+
         if (path !== "stt" || !retryStatus) {
-            const baseUrl = await resolveFastestEndpoint(profile, { forceProbe });
-            return await request(profile, path, authenticatedRequestOptions(profile), baseUrl);
+            const { response } = await runRequest();
+            return response;
         }
         const failedUrls = new Set();
         for (let attempt = 1; attempt <= STATUS_REQUEST_ATTEMPTS; attempt++) {
             const controller = new AbortController();
             const timeout = setTimeout(() => controller.abort(), STATUS_REQUEST_TIMEOUT_MS * attempt);
-            let baseUrl;
+            let lastBaseUrl;
             try {
-                baseUrl = await resolveFastestEndpoint(profile, {
-                    forceProbe: forceProbe && attempt === 1, signal: controller.signal, skipInventory: true, failedUrls,
-                });
-                const response = await request(profile, path, authenticatedRequestOptions(profile), baseUrl, { signal: controller.signal });
+                const { baseUrl, response } = await runRequest({ signal: controller.signal, failedUrls });
+                lastBaseUrl = baseUrl;
                 await updateEndpointInventory(profile, baseUrl, { signal: controller.signal });
                 return response;
             } catch (error) {
-                if (baseUrl) failedUrls.add(normalizeBaseUrl(baseUrl));
+                if (lastBaseUrl) failedUrls.add(normalizeBaseUrl(lastBaseUrl));
                 const transportFailure = Boolean(error.relayError) || controller.signal.aborted || error.name === "AbortError" ||
                     error.name === "TimeoutError" || error.name === "TypeError" ||
                     (Array.isArray(error.cause) && error.cause.length > 0 &&
@@ -1069,19 +1324,98 @@ function hideConnectionHelp(card) {
     cardPart(card, "connection-help").hidden = true;
 }
 
+function selectCertificateCheckTarget(profile, diagnostics = profile?.lastProbeDiagnostics || []) {
+    const configuredUrls = getConfiguredUrls(profile);
+    const configuredSet = new Set(configuredUrls);
+    const cachedUrls = (Array.isArray(profile?.endpointCandidates) ? profile.endpointCandidates : [])
+        .filter(candidate => candidate && typeof candidate.url === "string")
+        .map(candidate => candidate.url);
+    const allUrls = [];
+    const seen = new Set();
+    for (const raw of [...configuredUrls, ...cachedUrls]) {
+        try {
+            const normalized = normalizeBaseUrl(raw);
+            if (!seen.has(normalized)) {
+                seen.add(normalized);
+                allUrls.push(normalized);
+            }
+        } catch {}
+    }
+
+    const pageIsHttps = typeof window !== "undefined" && window.location?.protocol === "https:";
+    const hasHttp = allUrls.some(url => new URL(url).protocol === "http:");
+    const httpsUrls = allUrls.filter(url => new URL(url).protocol === "https:");
+    if (!httpsUrls.length) {
+        return { url: "", reason: pageIsHttps && hasHttp ? "mixed-content" : "no-https" };
+    }
+
+    const diagByUrl = new Map();
+    for (const entry of Array.isArray(diagnostics) ? diagnostics : []) {
+        if (!entry?.url) continue;
+        try { diagByUrl.set(normalizeBaseUrl(entry.url), entry); } catch {}
+    }
+
+    const ranked = [];
+    httpsUrls.forEach((url, orderIndex) => {
+        const diag = diagByUrl.get(url);
+        if (diag?.kind === "relay" || diag?.kind === "http") return;
+        const isTunnel = diag?.isTunnel ?? isKnownTunnelEndpoint(profile, url);
+        let tier;
+        if (!isTunnel && diag?.kind === "tls-or-network" && Number.isFinite(diag.elapsedMs) && diag.elapsedMs < IDENTITY_PROBE_TIMEOUT_MS * 0.6) {
+            tier = 4;
+        } else if (!isTunnel && (diag?.kind === "tls-or-network" || !diag)) {
+            tier = 3;
+        } else if (!isTunnel && diag?.kind === "timeout") {
+            tier = 2;
+        } else if (isTunnel && diag?.kind === "tls-or-network") {
+            tier = 1;
+        } else {
+            tier = 0;
+        }
+        ranked.push({
+            url,
+            tier,
+            isTunnel,
+            isConfigured: configuredSet.has(url),
+            elapsedMs: Number.isFinite(diag?.elapsedMs) ? diag.elapsedMs : Infinity,
+            orderIndex,
+        });
+    });
+
+    if (!ranked.length) {
+        return { url: "", reason: "all-tls-ok" };
+    }
+
+    const hasNonTunnel = ranked.some(item => !item.isTunnel);
+    const pool = hasNonTunnel ? ranked.filter(item => !(item.isTunnel && item.tier === 0)) : ranked;
+    pool.sort((a, b) => {
+        if (b.tier !== a.tier) return b.tier - a.tier;
+        if (a.isConfigured !== b.isConfigured) return a.isConfigured ? -1 : 1;
+        if (a.tier === 4 && a.elapsedMs !== b.elapsedMs) return a.elapsedMs - b.elapsedMs;
+        return a.orderIndex - b.orderIndex;
+    });
+
+    const best = pool[0];
+    return {
+        url: best.url,
+        reason: best.tier >= 3 ? "self-signed-likely" : "fallback-https",
+    };
+}
+
 function showConnectionHelp(card, profile) {
     const help = cardPart(card, "connection-help");
     const helpText = cardPart(card, "connection-help-text");
     const certificateButton = card.querySelector('[data-action="trust-certificate"]');
-    const deviceUrl = new URL(profile.baseUrl);
-    const mixedContent = window.location.protocol === "https:" && deviceUrl.protocol === "http:";
+    const target = selectCertificateCheckTarget(profile);
+    card.dataset.certificateCheckUrl = target.url || "";
 
-    if (mixedContent) {
+    if (target.url) {
+        helpText.textContent = `If your browser allows self-signed certificates, open the security page (${target.url}) and approve its warning. Status will retry when you return here.`;
+        certificateButton.hidden = false;
+        certificateButton.title = `Open ${target.url}/certificate-check`;
+    } else if (target.reason === "mixed-content") {
         helpText.textContent = "This HTTPS dashboard cannot contact an HTTP device. Use an HTTPS proxy or tunnel for this ESP32.";
         certificateButton.hidden = true;
-    } else if (deviceUrl.protocol === "https:") {
-        helpText.textContent = "If your browser allows self-signed certificates, open the security page and approve its warning. Status will retry when you return here.";
-        certificateButton.hidden = false;
     } else {
         helpText.textContent = "Check that this address and port are reachable from your current network.";
         certificateButton.hidden = true;
@@ -1127,6 +1461,68 @@ function renderPowerState(card, state) {
     }
 }
 
+function createAddressRow(value = "", index = 0) {
+    const row = document.createElement("div");
+    row.className = "address-row";
+    row.dataset.role = "address-row";
+    const input = document.createElement("input");
+    input.type = "text";
+    input.autocomplete = "url";
+    input.maxLength = 2048;
+    input.spellcheck = false;
+    input.placeholder = "192.168.1.28:2443 or https://.../port/32443";
+    input.dataset.field = index === 0 ? "base-url" : "extra-url";
+    input.setAttribute("aria-label", `ESP32 address ${index + 1}`);
+    input.value = value;
+    row.appendChild(input);
+    return row;
+}
+
+function syncAddressRows(list) {
+    if (!list) return;
+    const rows = [...list.querySelectorAll('[data-role="address-row"]')];
+    const multiple = rows.length > 1;
+    rows.forEach((row, idx) => {
+        const input = row.querySelector("input");
+        if (input) {
+            input.dataset.field = idx === 0 ? "base-url" : "extra-url";
+            input.setAttribute("aria-label", `ESP32 address ${idx + 1}`);
+        }
+        let removeBtn = row.querySelector('[data-action="remove-address"]');
+        if (multiple && !removeBtn) {
+            removeBtn = document.createElement("button");
+            removeBtn.type = "button";
+            removeBtn.className = "remove-address-button";
+            removeBtn.dataset.action = "remove-address";
+            removeBtn.textContent = "×";
+            removeBtn.title = "Remove address";
+            row.appendChild(removeBtn);
+        } else if (!multiple && removeBtn) {
+            removeBtn.remove();
+        }
+        if (removeBtn) {
+            removeBtn.setAttribute("aria-label", `Remove address ${idx + 1}`);
+        }
+    });
+    const addButton = list.closest('[data-role="address-fields"]')?.querySelector('[data-action="add-address"]');
+    if (addButton) {
+        addButton.disabled = rows.length >= MAX_EXTRA_URLS + 1;
+    }
+}
+
+function renderAddressInputs(card, profile) {
+    const list = cardPart(card, "address-list");
+    if (!list) {
+        const legacy = card.querySelector('[data-field="base-url"]');
+        if (legacy) legacy.value = profile.baseUrl || "";
+        return;
+    }
+    const urls = getConfiguredUrls(profile);
+    const values = urls.length ? urls : [""];
+    list.replaceChildren(...values.map((url, idx) => createAddressRow(url, idx)));
+    syncAddressRows(list);
+}
+
 function renderProfiles() {
     computersList.replaceChildren();
     emptyState.hidden = profiles.length > 0;
@@ -1137,7 +1533,7 @@ function renderProfiles() {
         card.dataset.profileId = profile.id;
         cardPart(card, "display-name").textContent = profile.name;
         card.querySelector('[data-field="name"]').value = profile.name;
-        card.querySelector('[data-field="base-url"]').value = profile.baseUrl;
+        renderAddressInputs(card, profile);
         const passwordInput = card.querySelector('[data-field="password"]');
         const passwordTooltip = cardPart(card, "password-tooltip");
         passwordTooltip.id = `password-help-${profile.id}`;
@@ -1197,7 +1593,7 @@ async function refreshProfile(profile, { quiet = false, forceProbe = false } = {
     const card = findCard(profile.id);
     if (!card || requestsInFlight.has(profile.id)) return;
 
-    if (!profile.baseUrl) {
+    if (!getConfiguredUrls(profile).length) {
         setConnection(card, "idle", "ESP Not configured");
         renderPowerState(card, "unknown");
         hideConnectionHelp(card);
@@ -1399,7 +1795,8 @@ function openConfiguration(profile, frame, verifiedBaseUrl = profile.baseUrl) {
 function isKnownTunnelEndpoint(profile, url) {
     try {
         const parsed = new URL(normalizeBaseUrl(url));
-        if (parsed.hostname.toLowerCase().endsWith(".workers.dev")) return true;
+        const host = parsed.hostname.toLowerCase();
+        if (host.endsWith(".workers.dev") || host.endsWith(".trycloudflare.com")) return true;
         return Array.isArray(profile?.endpointCandidates) && profile.endpointCandidates.some(candidate =>
             candidate && candidate.source === "tunnel" && candidate.url === parsed.origin);
     } catch { return false; }
@@ -1413,12 +1810,13 @@ function isDirectConfigUrl(url, profile) {
 }
 
 async function openProfileConfiguration(profile, button) {
-    if (!profile.baseUrl) throw new Error("Enter and save an ESP32 address first.");
+    const configuredUrls = getConfiguredUrls(profile);
+    if (!configuredUrls.length) throw new Error("Enter and save an ESP32 address first.");
     const directCached = (Array.isArray(profile.endpointCandidates) ? profile.endpointCandidates : [])
         .filter(candidate => candidate && candidate.source !== "tunnel" && isDirectConfigUrl(candidate.url, profile))
         .map(candidate => candidate.url);
-    const initialDirect = [profile.selectedEndpoint, profile.baseUrl, ...directCached].find(url => isDirectConfigUrl(url, profile));
-    const baseUrl = normalizeBaseUrl(initialDirect || (profile.deviceHostname ? profile.selectedEndpoint || profile.baseUrl : profile.baseUrl));
+    const initialDirect = [profile.selectedEndpoint, ...configuredUrls, ...directCached].find(url => isDirectConfigUrl(url, profile));
+    const baseUrl = normalizeBaseUrl(initialDirect || (profile.deviceHostname ? profile.selectedEndpoint || configuredUrls[0] : configuredUrls[0]));
     const frame = openEmbeddedWorkspace(`ESP32 configuration — ${profile.name}`, button, true);
     document.getElementById("remote-workspace-status").textContent = "Verifying ESP32 identity...";
     document.getElementById("configuration-direct").href = `${baseUrl}/`;
@@ -1440,14 +1838,14 @@ async function openProfileConfiguration(profile, button) {
     }
     if (profile.deviceHostname && !isDirectConfigUrl(verifiedBaseUrl, profile)) {
         const directPool = [...new Set([
-            profile.baseUrl,
+            ...configuredUrls,
             ...(Array.isArray(profile.endpointCandidates) ? profile.endpointCandidates : [])
                 .filter(candidate => candidate && candidate.source !== "tunnel")
                 .map(candidate => candidate.url),
         ].filter(url => isDirectConfigUrl(url, profile)))];
         let foundDirect = "";
         if (directPool.length) {
-            try { foundDirect = await raceVerifiedCandidates(directPool, profile.deviceHostname); } catch {}
+            try { foundDirect = await raceVerifiedCandidates(directPool, profile.deviceHostname, { profile }); } catch {}
         }
         if (foundDirect) {
             verifiedBaseUrl = foundDirect;
@@ -1457,8 +1855,9 @@ async function openProfileConfiguration(profile, button) {
             const status = document.getElementById("remote-workspace-status");
             status.textContent = "ESP32 configuration is LAN/DDNS-only and is blocked over a Cloudflare Tunnel. Connect on LAN or set up DuckDNS HTTPS, or use Open directly.";
             status.hidden = false;
-            if (isDirectConfigUrl(profile.baseUrl, profile)) {
-                document.getElementById("configuration-direct").href = `${normalizeBaseUrl(profile.baseUrl)}/`;
+            const fallbackDirect = configuredUrls.find(url => isDirectConfigUrl(url, profile));
+            if (fallbackDirect) {
+                document.getElementById("configuration-direct").href = `${normalizeBaseUrl(fallbackDirect)}/`;
             }
             return false;
         }
@@ -1495,8 +1894,10 @@ function showConfigurationLoading(button) {
     return stopLoading;
 }
 
-function openCertificateCheck(profile) {
-    const baseUrl = normalizeBaseUrl(profile.baseUrl);
+function openCertificateCheck(profile, card) {
+    const targetUrl = card?.dataset?.certificateCheckUrl || selectCertificateCheckTarget(profile).url;
+    if (!targetUrl) return;
+    const baseUrl = normalizeBaseUrl(targetUrl);
     window.open(endpoint({ baseUrl }, "certificate-check"), "_blank", "noopener,noreferrer");
 }
 
@@ -1798,18 +2199,38 @@ computersList.addEventListener("submit", async (event) => {
     const profile = findProfile(card.dataset.profileId);
     const message = cardPart(card, "message");
     message.classList.remove("is-error");
-    const previousSettings = { ...profile };
+    const previousSettings = { ...profile, extraUrls: Array.isArray(profile.extraUrls) ? [...profile.extraUrls] : [] };
     let settingsSaved = false;
 
     try {
         profile.name = form.querySelector('[data-field="name"]').value.trim() || "Computer";
-        const previousBaseUrl = profile.baseUrl;
-        profile.baseUrl = normalizeBaseUrl(form.querySelector('[data-field="base-url"]').value);
-        if (previousBaseUrl !== profile.baseUrl) {
+        const previousUrls = getConfiguredUrls(profile);
+        const rawInputs = [...form.querySelectorAll('[data-field="base-url"], [data-field="extra-url"]')]
+            .map(input => input.value.trim())
+            .filter(Boolean);
+        if (!rawInputs.length) throw new Error("Enter an ESP32 address.");
+        const normalizedUrls = [];
+        const seenUrls = new Set();
+        for (const rawUrl of rawInputs) {
+            const normalized = normalizeBaseUrl(rawUrl);
+            if (!seenUrls.has(normalized)) {
+                seenUrls.add(normalized);
+                normalizedUrls.push(normalized);
+            }
+        }
+        if (normalizedUrls.length - 1 > MAX_EXTRA_URLS) {
+            throw new Error(`Enter at most ${MAX_EXTRA_URLS + 1} ESP32 addresses.`);
+        }
+        profile.baseUrl = normalizedUrls[0];
+        profile.extraUrls = normalizedUrls.slice(1);
+        const urlsChanged = previousUrls.length !== normalizedUrls.length ||
+            previousUrls.some((url, idx) => url !== normalizedUrls[idx]);
+        if (urlsChanged) {
             profile.identityUnsupported = false;
             profile.selectedEndpoint = "";
             profile.endpointsUpdatedAt = 0;
             profile.endpointsAttemptedAt = 0;
+            profile.lastProbeDiagnostics = [];
         }
         const newPassword = form.querySelector('[data-field="password"]').value;
         if (newPassword) profile.password = newPassword;
@@ -1818,7 +2239,7 @@ computersList.addEventListener("submit", async (event) => {
         await saveProfiles();
         settingsSaved = true;
         cardPart(card, "display-name").textContent = profile.name;
-        form.querySelector('[data-field="base-url"]').value = profile.baseUrl;
+        renderAddressInputs(card, profile);
         form.querySelector('[data-field="password"]').value = "";
         card.querySelector('[data-action="clear-password"]').disabled = !profile.password;
         message.textContent = newPassword
@@ -1897,8 +2318,26 @@ computersList.addEventListener("click", async (event) => {
         } finally {
             renderRemoteState(profile.id);
         }
+    } else if (button.dataset.action === "add-address") {
+        const list = cardPart(card, "address-list");
+        const existingCount = list.querySelectorAll('[data-role="address-row"]').length;
+        if (existingCount >= MAX_EXTRA_URLS + 1) return;
+        const row = createAddressRow("", existingCount);
+        list.appendChild(row);
+        syncAddressRows(list);
+        row.querySelector("input")?.focus();
+    } else if (button.dataset.action === "remove-address") {
+        const list = cardPart(card, "address-list");
+        const rows = [...list.querySelectorAll('[data-role="address-row"]')];
+        if (rows.length <= 1) return;
+        const row = button.closest('[data-role="address-row"]');
+        const removedIndex = rows.indexOf(row);
+        row?.remove();
+        syncAddressRows(list);
+        const remaining = [...list.querySelectorAll('[data-role="address-row"] input')];
+        remaining[Math.min(removedIndex, remaining.length - 1)]?.focus();
     } else if (button.dataset.action === "trust-certificate") {
-        openCertificateCheck(profile);
+        openCertificateCheck(profile, card);
     } else if (button.dataset.action === "forget-device-identity") {
         if (!profile.deviceHostname || !window.confirm(`Forget the saved ESP32 identity for ${profile.name}? The next reachable device will be bound to this profile.`)) return;
         const previous = {
@@ -2022,7 +2461,7 @@ addComputerButton.addEventListener("click", async () => {
 
 document.getElementById("quit-all-sessions")?.addEventListener("click", async (event) => {
     const button = event.currentTarget;
-    const eligible = profiles.filter(p => p.baseUrl && p.password && (remoteStates.get(p.id)?.canRequest || p.remoteHost));
+    const eligible = profiles.filter(p => getConfiguredUrls(p).length > 0 && p.password && (remoteStates.get(p.id)?.canRequest || p.remoteHost));
     if (!eligible.length) {
         showConfigurationMessage("No reachable computers with RemotePC enabled.", true);
         return;
@@ -2381,10 +2820,11 @@ transferForm.addEventListener("submit", async event => {
             const updated = replace ? [] : [...profiles];
             let added = 0;
             for (const profile of imported) {
+                const importedUrls = new Set(getConfiguredUrls(profile));
                 const duplicate = updated.some(existing =>
                     existing.id === profile.id ||
                     (profile.deviceHostname && existing.deviceHostname === profile.deviceHostname) ||
-                    (profile.baseUrl && existing.baseUrl === profile.baseUrl));
+                    getConfiguredUrls(existing).some(url => importedUrls.has(url)));
                 if (!duplicate) {
                     updated.push(createProfile(profile));
                     added++;

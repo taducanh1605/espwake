@@ -48,12 +48,26 @@ const EncryptedConfig = (() => {
                 /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label)) || /^\d{1,3}(?:\.\d{1,3}){3}$/.test(deviceHostname))) {
                 throw new Error("Invalid ESP32 hostname identity.");
             }
+            const baseUrl = address(profile.baseUrl);
+            const rawExtraUrls = profile.extraUrls ?? [];
+            if (!Array.isArray(rawExtraUrls) || rawExtraUrls.length > 20) throw new Error("Invalid extra address list.");
+            const seenUrls = new Set(baseUrl ? [baseUrl] : []);
+            const extraUrls = [];
+            for (const entry of rawExtraUrls) {
+                const normalized = address(entry);
+                if (!normalized) throw new Error("Extra ESP32 addresses cannot be blank.");
+                if (!seenUrls.has(normalized)) {
+                    seenUrls.add(normalized);
+                    extraUrls.push(normalized);
+                }
+            }
             const candidates = profile.endpointCandidates ?? [];
             if (!Array.isArray(candidates) || candidates.length > 100) throw new Error("Invalid endpoint list.");
             return {
                 id,
                 name: text(profile.name, "name", 120),
-                baseUrl: address(profile.baseUrl),
+                baseUrl,
+                extraUrls,
                 password: text(profile.password, "password", 1024),
                 deviceHostname,
                 endpointCandidates: candidates.map(candidate => {

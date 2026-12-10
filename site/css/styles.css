@@ -440,6 +440,26 @@ h2 { margin-bottom: 0; font-size: 1.35rem; }
 .computer-settings > *, .device-summary, .computer-identity > * { min-width: 0; }
 .device-status, .last-updated, .form-message { overflow-wrap: anywhere; }
 .computer-settings label { display: grid; align-content: start; gap: 7px; font-size: 0.83rem; font-weight: 700; }
+.address-fields { display: grid; align-content: start; gap: 7px; min-width: 0; }
+.address-fields-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.address-fields-label { font-size: 0.83rem; font-weight: 700; }
+.add-address-button { min-height: 32px; padding: 4px 10px; font-size: 0.76rem; }
+.address-list { display: grid; gap: 8px; min-width: 0; }
+.address-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.address-row input { flex: 1 1 auto; min-width: 0; }
+.remove-address-button {
+    flex: 0 0 38px;
+    width: 38px;
+    min-height: 44px;
+    padding: 0;
+    border: 1px solid rgba(198, 77, 68, 0.34);
+    border-radius: 6px;
+    background: var(--surface-danger);
+    color: var(--red);
+    font-size: 1.1rem;
+    font-weight: 800;
+    line-height: 1;
+}
 .password-field, .password-storage-row, .profile-transfer-row, .form-actions, .form-message { grid-column: 1 / -1; }
 .password-field { position: relative; padding-block: 0; }
 .password-label { display: inline-flex; align-items: center; gap: 6px; }
@@ -569,7 +589,7 @@ input::placeholder { color: var(--placeholder); }
     .power-action { flex-basis: 112px; width: 112px; margin-inline: auto; }
     .device-summary { width: 100%; }
     .computer-settings { grid-template-columns: 1fr; gap: 14px; padding: 20px 18px 22px; }
-    .computer-settings label { grid-column: 1; margin-bottom: 0; }
+    .computer-settings label, .address-fields { grid-column: 1; margin-bottom: 0; }
     .password-storage-row { align-items: stretch; flex-direction: column; }
     .form-actions, .configuration-tools { gap: 8px; }
     .form-actions .primary-button, .form-actions .secondary-button, .form-actions .force-shutdown-button, .form-actions .delete-button {
