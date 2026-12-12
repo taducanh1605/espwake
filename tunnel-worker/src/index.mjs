@@ -6,15 +6,13 @@ const ALLOWED_TUNNEL_PATHS = new Map([
   ["/shutdown", new Set(["GET", "POST"])],
   ["/sd", new Set(["GET", "POST"])],
   ["/fsd", new Set(["GET", "POST"])],
-  ["/reset", new Set(["GET", "POST"])],
-  ["/api/reset", new Set(["GET", "POST"])],
-  ["/rs", new Set(["GET", "POST"])],
   ["/api/endpoints", new Set(["GET", "POST"])],
   ["/api/identity", new Set(["GET"])],
   ["/api/remote", new Set(["POST"])],
 ]);
 
 const PIN_TTL_MS = 180_000;
+const PAIR_START_COOLDOWN_MS = 3000;
 const MAX_PIN_ATTEMPTS = 5;
 const MAX_REQUEST_BODY_BYTES = 1024;
 const CONNECT_GRACE_MS = 5000;
@@ -35,11 +33,72 @@ function corsHeaders(extra = {}) {
   };
 }
 
+function htmlSecurityHeaders(extra = {}) {
+  return {
+    "Content-Type": "text/html; charset=utf-8",
+    "Cache-Control": "no-store",
+    "X-Frame-Options": "DENY",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+    "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'",
+    ...extra,
+  };
+}
+
+function sanitizeContentType(raw) {
+  if (typeof raw !== "string") return "text/plain; charset=utf-8";
+  const lower = raw.trim().toLowerCase();
+  if (lower === "application/json" || lower.startsWith("application/json;")) {
+    return "application/json; charset=utf-8";
+  }
+  return "text/plain; charset=utf-8";
+}
+
+async function readBoundedBody(request, maxBytes) {
+  const declared = request.headers.get("Content-Length");
+  if (declared !== null) {
+    const trimmed = declared.trim();
+    if (!/^\d+$/.test(trimmed)) {
+      throw new Error("invalid_content_length");
+    }
+    if (Number(trimmed) > maxBytes) {
+      throw new Error("payload_too_large");
+    }
+  }
+  if (!request.body) return "";
+  const reader = request.body.getReader();
+  const chunks = [];
+  let total = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (!value || value.byteLength === 0) continue;
+    total += value.byteLength;
+    if (total > maxBytes) {
+      try {
+        await reader.cancel();
+      } catch {}
+      throw new Error("payload_too_large");
+    }
+    chunks.push(value);
+  }
+  if (chunks.length === 0) return "";
+  if (chunks.length === 1) return new TextDecoder().decode(chunks[0]);
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder().decode(merged);
+}
+
 function jsonResponse(payload, status = 200, extraHeaders = {}) {
   return new Response(JSON.stringify(payload), {
     status,
     headers: {
       "Content-Type": "application/json; charset=utf-8",
+      "X-Content-Type-Options": "nosniff",
       "Cache-Control": "no-store",
       ...extraHeaders,
     },
@@ -170,6 +229,7 @@ function buildPairPageHtml({ origin, paired, online, deviceHostname, activePin }
     const pinBox = document.getElementById("pinBox");
     const pinDigits = document.getElementById("pinDigits");
     const pinTimer = document.getElementById("pinTimer");
+    const adminToken = new URLSearchParams(window.location.search).get("admin_token") || "";
     let timerId;
     function runCountdown(seconds) {
       clearInterval(timerId);
@@ -186,7 +246,8 @@ function buildPairPageHtml({ origin, paired, online, deviceHostname, activePin }
     startBtn?.addEventListener("click", async () => {
       startBtn.disabled = true;
       try {
-        const res = await fetch("/_tunnel/pair/start", { method: "POST" });
+        const headers = adminToken ? { "X-Pair-Admin-Token": adminToken } : {};
+        const res = await fetch("/_tunnel/pair/start", { method: "POST", headers });
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
         pinBox.hidden = false;
@@ -241,6 +302,18 @@ export class Esp32TunnelRelay {
     this.connectWaiters = new Set();
     this.pairCache = undefined;
     this.pinCache = undefined;
+    this.lastPairStartAt = 0;
+  }
+
+  checkPairAdminAuth(request, url) {
+    const configured = typeof this.env.PAIR_ADMIN_TOKEN === "string" ? this.env.PAIR_ADMIN_TOKEN.trim() : "";
+    if (!configured) return true;
+    const auth = request.headers.get("Authorization") || "";
+    const bearer = auth.startsWith("Bearer ") ? auth.slice(7).trim() : "";
+    const headerToken = (request.headers.get("X-Pair-Admin-Token") || "").trim();
+    const queryToken = (url.searchParams.get("admin_token") || "").trim();
+    const candidate = bearer || headerToken || queryToken;
+    return Boolean(candidate) && constantTimeEqual(candidate, configured);
   }
 
   async getPair() {
@@ -383,6 +456,12 @@ export class Esp32TunnelRelay {
     }
 
     if (path === "/_tunnel/pair" && method === "GET") {
+      if (!this.checkPairAdminAuth(request, url)) {
+        return new Response("Unauthorized: valid PAIR_ADMIN_TOKEN required", {
+          status: 401,
+          headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" },
+        });
+      }
       const pair = await this.getPair();
       const activePin = pair ? null : await this.getActivePin();
       return new Response(
@@ -393,20 +472,36 @@ export class Esp32TunnelRelay {
           deviceHostname: pair?.deviceHostname || "",
           activePin,
         }),
-        {
-          status: 200,
-          headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" },
-        }
+        { status: 200, headers: htmlSecurityHeaders() }
       );
     }
 
     if (path === "/_tunnel/pair/start" && method === "POST") {
+      const secFetchSite = (request.headers.get("Sec-Fetch-Site") || "").toLowerCase();
+      if (secFetchSite && secFetchSite !== "same-origin" && secFetchSite !== "none") {
+        return jsonResponse({ error: "cross_site_forbidden" }, 403);
+      }
+      const reqOrigin = request.headers.get("Origin");
+      if (reqOrigin && reqOrigin !== url.origin) {
+        return jsonResponse({ error: "origin_forbidden" }, 403);
+      }
+      if (!this.checkPairAdminAuth(request, url)) {
+        return jsonResponse({ error: "unauthorized" }, 401);
+      }
       const pair = await this.getPair();
       if (pair) {
         return jsonResponse({ error: "already_paired" }, 409);
       }
+      const now = Date.now();
+      const cooldownMs = Number.isFinite(this.env.PAIR_START_COOLDOWN_MS)
+        ? this.env.PAIR_START_COOLDOWN_MS
+        : PAIR_START_COOLDOWN_MS;
+      if (this.lastPairStartAt && now - this.lastPairStartAt < cooldownMs) {
+        return jsonResponse({ error: "rate_limited" }, 429);
+      }
+      this.lastPairStartAt = now;
       const pin = generateWpsPin();
-      const expiresAt = Date.now() + PIN_TTL_MS;
+      const expiresAt = now + PIN_TTL_MS;
       await this.setActivePin({ pin, expiresAt, attempts: 0 });
       return jsonResponse({ pin, expires_in: Math.floor(PIN_TTL_MS / 1000) }, 200);
     }
@@ -420,9 +515,18 @@ export class Esp32TunnelRelay {
       if (!activePin) {
         return jsonResponse({ error: "no_active_pin" }, 403);
       }
+      let rawBody;
+      try {
+        rawBody = await readBoundedBody(request, MAX_REQUEST_BODY_BYTES);
+      } catch (err) {
+        if (err?.message === "payload_too_large") {
+          return jsonResponse({ error: "payload_too_large" }, 413);
+        }
+        return jsonResponse({ error: "invalid_payload" }, 400);
+      }
       let body;
       try {
-        body = await request.json();
+        body = JSON.parse(rawBody);
       } catch {
         return jsonResponse({ error: "invalid_json" }, 400);
       }
@@ -529,7 +633,7 @@ export class Esp32TunnelRelay {
           online: Boolean(pair && this.getLiveSocket()),
           deviceHostname: pair?.deviceHostname || "",
         }),
-        { status: 200, headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" } }
+        { status: 200, headers: htmlSecurityHeaders() }
       );
     }
 
@@ -554,26 +658,30 @@ export class Esp32TunnelRelay {
 
     let bodyText = "";
     if (method === "POST") {
-      const rawBuf = await request.arrayBuffer();
-      if (rawBuf.byteLength > MAX_REQUEST_BODY_BYTES) {
-        return new Response("Payload Too Large", {
-          status: 413,
+      try {
+        bodyText = await readBoundedBody(request, MAX_REQUEST_BODY_BYTES);
+      } catch (err) {
+        const isTooLarge = err?.message === "payload_too_large";
+        return new Response(isTooLarge ? "Payload Too Large" : "Bad Request", {
+          status: isTooLarge ? 413 : 400,
           headers: corsHeaders({ "Content-Type": "text/plain" }),
         });
       }
-      bodyText = new TextDecoder().decode(rawBuf);
     }
 
     const graceMs = Number.isFinite(this.env.CONNECT_GRACE_MS) ? this.env.CONNECT_GRACE_MS : CONNECT_GRACE_MS;
     const reqTimeoutMs = Number.isFinite(this.env.REQUEST_TIMEOUT_MS) ? this.env.REQUEST_TIMEOUT_MS : REQUEST_TIMEOUT_MS;
 
-    if (this.pendingRequests.size >= MAX_INFLIGHT_REQUESTS) {
+    if (this.pendingRequests.size >= MAX_INFLIGHT_REQUESTS || this.connectWaiters.size >= MAX_INFLIGHT_REQUESTS) {
       return jsonResponse({ error: "esp32_busy" }, 429, corsHeaders());
     }
 
     const ws = await this.waitForSocket(graceMs);
     if (!ws) {
       return jsonResponse({ error: "esp32_offline" }, 503, corsHeaders());
+    }
+    if (this.pendingRequests.size >= MAX_INFLIGHT_REQUESTS) {
+      return jsonResponse({ error: "esp32_busy" }, 429, corsHeaders());
     }
 
     const id = randomHex(4);
@@ -603,7 +711,7 @@ export class Esp32TunnelRelay {
     }
 
     const status = Number.isInteger(reply.s) && reply.s >= 100 && reply.s <= 599 ? reply.s : 502;
-    const contentType = typeof reply.ct === "string" && reply.ct.length ? reply.ct : "text/plain";
+    const contentType = sanitizeContentType(reply.ct);
     const cacheControl = typeof reply.cc === "string" && reply.cc.length ? reply.cc : "no-store";
     const responseBody = typeof reply.b === "string" ? reply.b : "";
 
@@ -611,6 +719,7 @@ export class Esp32TunnelRelay {
       status,
       headers: corsHeaders({
         "Content-Type": contentType,
+        "X-Content-Type-Options": "nosniff",
         "Cache-Control": cacheControl,
       }),
     });
