@@ -1,20 +1,20 @@
 {
   "schema": 1,
   "product": "espwake-pwa",
-  "version": 55,
-  "cacheName": "esp-wake-shell-v55-3ad265ce06d03b84",
+  "version": 56,
+  "cacheName": "esp-wake-shell-v56-a13c2d68504d50ec",
   "files": {
     "css/styles.css": "ef70350e268299f9f0063aaf43d47f2ca78372f8efc94fdfa494f4ff0227a0bb",
     "icons/esp-wake-192.png": "4d738c08fd901fd966c1e93bdbe557123b6b50791ed2bfa2165251a9ccce35d9",
     "icons/esp-wake-512.png": "97c7f2e0b1c46c2fd31f5b813bc4e952aca9023bdd9e4b70f4dcd40cc810a02b",
     "icons/power-button.png": "3b51f94797074d5b62a4c40c0efe130f6e512f28079a050a57ce87d4836fac13",
-    "index.html": "5031ec7401200e1532f1d46fe36a72d8262a3db4c6eff4e71398297a41d295c6",
+    "index.html": "458b27ad0fd08aba6514f1c215e6392fe6bd4c01a81718b6f9a4657e8b689e4e",
     "js/encrypted-config.js": "45c6699641e89adc85d990fd8d551f9740df052c2556bce191483244fc6cdaa4",
     "js/gsap.min.js": "9d9e0d0b8a885a1445e0a6960af890e9ff99608e73ce300040a1e7ec05bfce00",
-    "js/script.js": "18ffe4f3d4609787fd8f0338747cdf2fb313bec72afd3657d84b30a0d566832d",
+    "js/script.js": "1fb665b6b99cf0f020d12fc1a10d9c1a04816ff7feff558bd907c90621e9fe90",
     "js/theme.js": "ebf8fa8182b83ccac45cee811752a904862f06d3066986dc5d954d954d2d7221",
     "manifest.webmanifest": "cde337360cd14e556ea6d60088f116807c62e6c36916e848d37d953848ceeba0",
-    "service-worker.js": "fabb94362a67274913934f4e925c2ab034770c59b431b8dcca5546b83fbc7085"
+    "service-worker.js": "6a986ee35e0dff56c18f9b7d9a1b504c99443d01bd40e0aec62a4e3f8c269c1d"
   },
   "firmwareFiles": {
     "firmware/2026.11.11.2/esp32_wake_ota.bin": "532134934c17e224fe6b39b6f8e1106a3cbc1c1c2cf5b04e673b60dcffa9624f",
@@ -35,6 +35,7 @@
     "firmware/2026.12.12.3/esp32_wake_ota.bin": "01be0a90edc704920b90e07814af7197ab95d5bb286262a36f9a0fd5005f361f",
     "firmware/2026.12.12.4/esp32_wake_ota.bin": "19d7551f2a8a555d0d0b797ce1a69cff0462d55bfeccf52e8682a5b4eb535dee",
     "firmware/2026.12.12.5/esp32_wake_ota.bin": "ed23e85a77a5ebf1e48666de893a23e1f21f52d9052e6c0c97c01399ddc8a729",
-    "firmware/latest.json": "fba79036578315adcbee021a9a201c75fd5cfa2cb0991e2c5209d18f5237b659"
+    "firmware/2026.12.12.6/esp32_wake_ota.bin": "01a837ffcd54630e9342f8f516008cc24096d6f5c051c3a5e8c0b2a694e066b2",
+    "firmware/latest.json": "352655ec3a9acb2c3a31e31c233b36ecb941bcfe01fc9739052fa59ca92575e2"
   }
 }

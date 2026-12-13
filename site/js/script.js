@@ -1809,6 +1809,26 @@ function isDirectConfigUrl(url, profile) {
     } catch { return false; }
 }
 
+const CONFIGURATION_HELP_TEXT =
+    "If the page is blank, shows 431, sign-in repeats, or Get Latest Firmware says Connection interrupted, click Download firmware (.bin), then Open directly -> Choose File -> Install Firmware.";
+
+async function resolveLatestFirmwareDownloadUrl() {
+    const link = document.getElementById("configuration-firmware-download");
+    if (!link) return;
+    try {
+        const response = await fetch(`./firmware/latest.json?check=${Date.now()}`, {
+            credentials: "omit", cache: "no-store", signal: AbortSignal.timeout(8000),
+        });
+        if (!response.ok) return;
+        const release = await response.json();
+        if (release?.schema === 1 && release.board === "esp32-c3-devkitm-1" &&
+            typeof release.url === "string" &&
+            release.url.startsWith("https://taducanh1605.github.io/espwake/firmware/")) {
+            link.href = release.url;
+        }
+    } catch {}
+}
+
 async function openProfileConfiguration(profile, button) {
     const configuredUrls = getConfiguredUrls(profile);
     if (!configuredUrls.length) throw new Error("Enter and save an ESP32 address first.");
@@ -1820,8 +1840,8 @@ async function openProfileConfiguration(profile, button) {
     const frame = openEmbeddedWorkspace(`ESP32 configuration — ${profile.name}`, button, true);
     document.getElementById("remote-workspace-status").textContent = "Verifying ESP32 identity...";
     document.getElementById("configuration-direct").href = `${baseUrl}/`;
-    document.getElementById("configuration-help").textContent =
-        "If the page is blank, shows 431, or sign-in repeats, click Open directly (top-level tab) to update firmware or check certificate settings.";
+    document.getElementById("configuration-help").textContent = CONFIGURATION_HELP_TEXT;
+    void resolveLatestFirmwareDownloadUrl();
     const stopLoading = showConfigurationLoading(button);
     embeddedRemote.cleanup = stopLoading;
     let verifiedBaseUrl;
