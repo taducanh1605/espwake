@@ -1,8 +1,8 @@
 {
     "schema":  1,
     "board":  "esp32-c3-devkitm-1",
-    "version":  "2026.12.12.4",
-    "url":  "https://taducanh1605.github.io/espwake/firmware/2026.12.12.4/esp32_wake_ota.bin",
-    "size":  1866656,
-    "sha256":  "19d7551f2a8a555d0d0b797ce1a69cff0462d55bfeccf52e8682a5b4eb535dee"
+    "version":  "2026.12.12.5",
+    "url":  "https://taducanh1605.github.io/espwake/firmware/2026.12.12.5/esp32_wake_ota.bin",
+    "size":  1866928,
+    "sha256":  "ed23e85a77a5ebf1e48666de893a23e1f21f52d9052e6c0c97c01399ddc8a729"
 }
