@@ -1,4 +1,4 @@
-const CACHE_NAME = "esp-wake-shell-v54-fdf842bafb3611df";
+const CACHE_NAME = "esp-wake-shell-v55-3ad265ce06d03b84";
 const APP_SHELL = [
     "./",
     "./index.html",

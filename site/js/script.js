@@ -1821,7 +1821,7 @@ async function openProfileConfiguration(profile, button) {
     document.getElementById("remote-workspace-status").textContent = "Verifying ESP32 identity...";
     document.getElementById("configuration-direct").href = `${baseUrl}/`;
     document.getElementById("configuration-help").textContent =
-        "If the page is blank or sign-in repeats, open directly to check the device certificate or first-party cookie requirements.";
+        "If the page is blank, shows 431, or sign-in repeats, click Open directly (top-level tab) to update firmware or check certificate settings.";
     const stopLoading = showConfigurationLoading(button);
     embeddedRemote.cleanup = stopLoading;
     let verifiedBaseUrl;
@@ -1928,7 +1928,7 @@ function openEmbeddedWorkspace(title, button, configuration = false) {
     if (embeddedRemote) throw new Error("Close the current workspace before opening another page.");
     const frame = document.createElement("iframe");
     frame.title = title;
-    frame.referrerPolicy = "same-origin";
+    frame.referrerPolicy = configuration ? "no-referrer" : "same-origin";
     if (configuration) frame.name = `espwake-config-${crypto.randomUUID()}`;
     else {
         frame.allow = "autoplay; fullscreen; microphone; gamepad; clipboard-read; clipboard-write; screen-wake-lock";
