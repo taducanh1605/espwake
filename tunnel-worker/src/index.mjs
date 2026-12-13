@@ -157,6 +157,126 @@ function isValidSecret(secret) {
   return typeof secret === "string" && /^[0-9a-f]{64}$/.test(secret);
 }
 
+function buildLockedPairPageHtml({ origin }) {
+  const safeOrigin = escapeHtml(origin);
+  return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>ESP32 Wake Tunnel — Unlock Pairing</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; padding: 24px 16px; background: #edf1ec; color: #17211d; font-family: "Segoe UI", system-ui, sans-serif; line-height: 1.5; }
+    .wrap { max-width: 540px; margin: 0 auto; }
+    .card { background: #fff; border: 1px solid #d4dbd5; border-radius: 10px; padding: 24px; box-shadow: 0 12px 32px rgba(26,48,37,.09); }
+    h1 { margin: 0 0 8px; color: #173d2d; font-size: 1.5rem; }
+    .status { padding: 10px 12px; border-radius: 6px; background: #f3f5f2; font-weight: 600; margin: 12px 0 18px; }
+    .url-box { display: flex; gap: 8px; align-items: center; background: #fafcf9; border: 1px solid #d4dbd5; border-radius: 6px; padding: 10px 12px; font-family: Consolas, monospace; word-break: break-all; }
+    .url-box span { flex: 1; }
+    label { display: block; margin: 14px 0 6px; font-weight: 600; }
+    input[type="password"] { width: 100%; min-height: 44px; padding: 10px 12px; border: 1px solid #d4dbd5; border-radius: 6px; font: inherit; }
+    button { min-height: 44px; padding: 10px 16px; border: 0; border-radius: 6px; background: #173d2d; color: #fff; font: inherit; font-weight: 700; cursor: pointer; margin-top: 10px; }
+    button.secondary { background: #f3f5f2; color: #17211d; border: 1px solid #d4dbd5; min-height: 36px; padding: 6px 12px; margin-top: 0; }
+    button:disabled { opacity: .6; cursor: not-allowed; }
+    .pin-box { margin-top: 16px; padding: 16px; border-radius: 8px; background: #f0f7f3; border: 1px solid #b8d3c4; text-align: center; }
+    .pin-digits { font-family: Consolas, monospace; font-size: 2.2rem; font-weight: 800; letter-spacing: .3em; color: #173d2d; margin: 6px 0; }
+    .muted { color: #5b6962; font-size: .9rem; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="card">
+      <h1>ESP32 Wake Tunnel — Pairing Page Locked</h1>
+      <p class="muted"><strong>Recommended Remote Access:</strong> Connect your ESP32 with a 6-digit WPS PIN to wake or control your PC from anywhere — no complicated router settings or port forwarding needed.</p>
+      <p class="muted"><strong>Your Tunnel Link (Step 1):</strong></p>
+      <div class="url-box">
+        <span id="workerUrl">${safeOrigin}</span>
+        <button type="button" class="secondary" id="copyUrl">Copy Link</button>
+      </div>
+      <p style="margin-top:16px;">This pairing page is protected by an extra passphrase (<code>PAIR_ADMIN_TOKEN</code>). Enter it below to get your 6-digit WPS PIN.</p>
+      <label for="pairAdminTokenInput">Extra Security Passphrase</label>
+      <input id="pairAdminTokenInput" type="password" placeholder="Enter PAIR_ADMIN_TOKEN passphrase" autocomplete="off">
+      <button type="button" id="unlockPairBtn">Unlock &amp; Get 6-Digit PIN</button>
+      <div class="status" id="unlockStatus" hidden></div>
+      <div class="pin-box" id="pinBox" hidden>
+        <div class="muted">One-time 6-Digit WPS PIN</div>
+        <div class="pin-digits" id="pinDigits"></div>
+        <button type="button" class="secondary" id="copyPin">Copy PIN</button>
+        <div class="muted" id="pinTimer" style="margin-top:8px;"></div>
+      </div>
+    </div>
+  </div>
+  <script>
+    async function copyWithFeedback(btn, text, fallbackLabel) {
+      try {
+        await navigator.clipboard.writeText(text);
+        btn.textContent = "Copied ✓";
+        setTimeout(() => { btn.textContent = fallbackLabel; }, 2000);
+      } catch {}
+    }
+    const copyUrlBtn = document.getElementById("copyUrl");
+    copyUrlBtn?.addEventListener("click", () => copyWithFeedback(copyUrlBtn, document.getElementById("workerUrl").textContent, "Copy Link"));
+    const unlockBtn = document.getElementById("unlockPairBtn");
+    const tokenInput = document.getElementById("pairAdminTokenInput");
+    const unlockStatus = document.getElementById("unlockStatus");
+    const pinBox = document.getElementById("pinBox");
+    const pinDigits = document.getElementById("pinDigits");
+    const pinTimer = document.getElementById("pinTimer");
+    const copyPinBtn = document.getElementById("copyPin");
+    copyPinBtn?.addEventListener("click", () => copyWithFeedback(copyPinBtn, pinDigits.textContent.trim(), "Copy PIN"));
+    let timerId;
+    function runCountdown(seconds) {
+      clearInterval(timerId);
+      let left = Math.max(0, Math.floor(seconds));
+      const update = () => {
+        pinTimer.textContent = left > 0 ? "Expires in " + left + "s" : "PIN expired — click Unlock & Get 6-Digit PIN again.";
+        if (left <= 0) clearInterval(timerId);
+        left -= 1;
+      };
+      update();
+      timerId = setInterval(update, 1000);
+    }
+    unlockBtn?.addEventListener("click", async () => {
+      const token = (tokenInput?.value || "").trim();
+      if (!token) {
+        unlockStatus.hidden = false;
+        unlockStatus.textContent = "Please enter your passphrase first.";
+        return;
+      }
+      unlockBtn.disabled = true;
+      unlockStatus.hidden = false;
+      unlockStatus.textContent = "Checking passphrase...";
+      try {
+        const res = await fetch("/_tunnel/pair/start", {
+          method: "POST",
+          headers: { "X-Pair-Admin-Token": token },
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.status === 409) {
+          unlockStatus.textContent = "This tunnel is already paired and locked.";
+          return;
+        }
+        if (res.status === 401 || res.status === 403) {
+          unlockStatus.textContent = "Incorrect passphrase. Check PAIR_ADMIN_TOKEN in Cloudflare → Settings → Variables and Secrets.";
+          return;
+        }
+        if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
+        unlockStatus.textContent = "Unlocked! Enter this 6-digit PIN on your ESP32 setup page before the timer ends.";
+        pinBox.hidden = false;
+        pinDigits.textContent = data.pin;
+        runCountdown(data.expires_in);
+      } catch (err) {
+        unlockStatus.textContent = "Could not start pairing: " + err.message;
+      } finally {
+        unlockBtn.disabled = false;
+      }
+    });
+  </script>
+</body>
+</html>`;
+}
+
 function buildPairPageHtml({ origin, paired, online, deviceHostname, activePin }) {
   const safeOrigin = escapeHtml(origin);
   const safeHost = escapeHtml(deviceHostname || "");
@@ -165,7 +285,7 @@ function buildPairPageHtml({ origin, paired, online, deviceHostname, activePin }
     ? online
       ? `Paired & Online (${safeHost})`
       : `Paired (${safeHost}) — Waiting for ESP32 connection`
-    : "Not paired yet";
+    : "Ready to pair with your ESP32";
 
   return `<!doctype html>
 <html lang="en">
@@ -179,6 +299,7 @@ function buildPairPageHtml({ origin, paired, online, deviceHostname, activePin }
     .wrap { max-width: 540px; margin: 0 auto; }
     .card { background: #fff; border: 1px solid #d4dbd5; border-radius: 10px; padding: 24px; box-shadow: 0 12px 32px rgba(26,48,37,.09); }
     h1 { margin: 0 0 8px; color: #173d2d; font-size: 1.5rem; }
+    .tip { padding: 10px 12px; border-radius: 6px; background: #f0f7f3; border: 1px solid #b8d3c4; font-size: .92rem; margin: 10px 0 14px; }
     .status { padding: 10px 12px; border-radius: 6px; background: #f3f5f2; font-weight: 600; margin: 12px 0 18px; }
     .url-box { display: flex; gap: 8px; align-items: center; background: #fafcf9; border: 1px solid #d4dbd5; border-radius: 6px; padding: 10px 12px; font-family: Consolas, monospace; word-break: break-all; }
     .url-box span { flex: 1; }
@@ -196,46 +317,56 @@ function buildPairPageHtml({ origin, paired, online, deviceHostname, activePin }
   <div class="wrap">
     <div class="card">
       <h1>ESP32 Wake Tunnel</h1>
+      <div class="tip"><strong>Recommended Remote Access:</strong> Connect your ESP32 with a 6-digit WPS PIN to wake or control your PC from anywhere — no complicated router settings or port forwarding needed.</div>
       <div class="status" id="pairStatus">${statusText}</div>
-      <p class="muted"><strong>Worker URL (Step 1):</strong></p>
+      <p class="muted"><strong>Your Tunnel Link (Step 1):</strong></p>
       <div class="url-box">
         <span id="workerUrl">${safeOrigin}</span>
-        <button type="button" class="secondary" id="copyUrl">Copy</button>
+        <button type="button" class="secondary" id="copyUrl">Copy Link</button>
       </div>
       ${
         paired
-          ? `<p style="margin-top:18px;">This Worker is already paired to <code>${safeHost}</code>. Remote re-pairing is locked for security.</p>
-             <p class="muted">To pair a different ESP32, open the paired ESP32 setup page and click <strong>Unpair Tunnel</strong> (or redeploy this Worker).</p>`
+          ? `<p style="margin-top:18px;">This tunnel is already paired to <code>${safeHost}</code> and locked automatically for security so nobody else can pair a different device.</p>
+             <p class="muted">To pair a different ESP32 later, open your ESP32 setup page and click <strong>Unpair Tunnel</strong>.</p>`
           : `<ol>
-               <li>Copy the <strong>Worker URL</strong> above and paste it into your ESP32 Setup page under <em>Remote Tunnel</em>.</li>
-               <li>Click <strong>Start WPS Pairing (3 min)</strong> below to generate a one-time 6-digit PIN.</li>
-               <li>Enter the PIN on your ESP32 Setup page and click <strong>Pair &amp; Connect Tunnel</strong>.</li>
+               <li>Click <strong>Copy Link</strong> above and paste it into your ESP32 setup page under <strong>Remote Access (Tunnel)</strong>.</li>
+               <li>Click <strong>Get 6-Digit WPS PIN (3 min)</strong> below.</li>
+               <li>Enter the 6 digits on your ESP32 setup page (or click <strong>Copy PIN</strong>) and click <strong>Pair &amp; Connect Tunnel</strong>.</li>
              </ol>
-             <button type="button" id="startWps">Start WPS Pairing (3 min)</button>
+             <button type="button" id="startWps">Get 6-Digit WPS PIN (3 min)</button>
              <div class="pin-box" id="pinBox" ${activePin ? "" : "hidden"}>
-               <div class="muted">One-time WPS Pairing PIN</div>
+               <div class="muted">One-time 6-Digit WPS PIN</div>
                <div class="pin-digits" id="pinDigits">${activePin ? escapeHtml(activePin.pin) : ""}</div>
-               <div class="muted" id="pinTimer">${activePin ? `Expires in ${remainingSec}s` : ""}</div>
-             </div>`
+               <button type="button" class="secondary" id="copyPin">Copy PIN</button>
+               <div class="muted" id="pinTimer" style="margin-top:8px;">${activePin ? `Expires in ${remainingSec}s` : ""}</div>
+             </div>
+             <p class="muted" style="margin-top:14px;"><strong>Automatic security:</strong> As soon as your ESP32 finishes pairing, this page locks automatically so nobody else can pair a different device. If the 3-minute timer expires, simply click the button again.</p>`
       }
     </div>
   </div>
   <script>
-    document.getElementById("copyUrl")?.addEventListener("click", async () => {
-      const text = document.getElementById("workerUrl").textContent;
-      try { await navigator.clipboard.writeText(text); } catch {}
-    });
+    async function copyWithFeedback(btn, text, fallbackLabel) {
+      try {
+        await navigator.clipboard.writeText(text);
+        btn.textContent = "Copied ✓";
+        setTimeout(() => { btn.textContent = fallbackLabel; }, 2000);
+      } catch {}
+    }
+    const copyUrlBtn = document.getElementById("copyUrl");
+    copyUrlBtn?.addEventListener("click", () => copyWithFeedback(copyUrlBtn, document.getElementById("workerUrl").textContent, "Copy Link"));
     const startBtn = document.getElementById("startWps");
     const pinBox = document.getElementById("pinBox");
     const pinDigits = document.getElementById("pinDigits");
+    const copyPinBtn = document.getElementById("copyPin");
     const pinTimer = document.getElementById("pinTimer");
+    copyPinBtn?.addEventListener("click", () => copyWithFeedback(copyPinBtn, pinDigits.textContent.trim(), "Copy PIN"));
     const adminToken = new URLSearchParams(window.location.search).get("admin_token") || "";
     let timerId;
     function runCountdown(seconds) {
       clearInterval(timerId);
       let left = Math.max(0, Math.floor(seconds));
       const update = () => {
-        pinTimer.textContent = left > 0 ? "Expires in " + left + "s" : "PIN expired — click Start WPS Pairing again.";
+        pinTimer.textContent = left > 0 ? "Expires in " + left + "s" : "PIN expired — click Get 6-Digit WPS PIN again.";
         if (left <= 0) clearInterval(timerId);
         left -= 1;
       };
@@ -269,7 +400,7 @@ function buildRootStatusHtml({ paired, online, deviceHostname }) {
     ? online
       ? `Paired & Online (${escapeHtml(deviceHostname)})`
       : `Paired & Offline (${escapeHtml(deviceHostname)})`
-    : "Not paired";
+    : "Not paired yet";
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -277,16 +408,18 @@ function buildRootStatusHtml({ paired, online, deviceHostname }) {
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>ESP32 Wake Tunnel</title>
   <style>
-    body { margin: 0; padding: 32px 16px; background: #edf1ec; color: #17211d; font-family: "Segoe UI", system-ui, sans-serif; }
+    body { margin: 0; padding: 32px 16px; background: #edf1ec; color: #17211d; font-family: "Segoe UI", system-ui, sans-serif; line-height: 1.5; }
     .card { max-width: 480px; margin: 0 auto; background: #fff; border: 1px solid #d4dbd5; border-radius: 10px; padding: 24px; }
     h1 { margin: 0 0 12px; color: #173d2d; font-size: 1.4rem; }
     a { color: #126247; font-weight: 700; }
+    .muted { color: #5b6962; font-size: .92rem; }
   </style>
 </head>
 <body>
   <div class="card">
     <h1>ESP32 Wake Tunnel Relay</h1>
     <p>Status: <strong>${stateLabel}</strong></p>
+    <p class="muted">Easy Remote Access — works from anywhere without changing your Wi-Fi router settings.</p>
     <p><a href="/_tunnel/pair">Open WPS Pairing &amp; Setup Page</a></p>
   </div>
 </body>
@@ -457,10 +590,10 @@ export class Esp32TunnelRelay {
 
     if (path === "/_tunnel/pair" && method === "GET") {
       if (!this.checkPairAdminAuth(request, url)) {
-        return new Response("Unauthorized: valid PAIR_ADMIN_TOKEN required", {
-          status: 401,
-          headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" },
-        });
+        return new Response(
+          buildLockedPairPageHtml({ origin: url.origin }),
+          { status: 401, headers: htmlSecurityHeaders() }
+        );
       }
       const pair = await this.getPair();
       const activePin = pair ? null : await this.getActivePin();
