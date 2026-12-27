@@ -11,10 +11,10 @@
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
     <title>ESP Wake</title>
-    <link rel="manifest" href="manifest.webmanifest?v=3">
+    <link rel="manifest" href="manifest.webmanifest?v=4">
     <link rel="icon" href="icons/esp-wake-192.png?v=3" type="image/png">
     <link rel="apple-touch-icon" href="icons/esp-wake-192.png?v=3">
-    <link rel="stylesheet" href="css/styles.css?v=20261226-v59">
+    <link rel="stylesheet" href="css/styles.css?v=20261227-v60">
 </head>
 <body>
     <main class="app-shell">
@@ -24,9 +24,13 @@
                     <path d="M12 3.5v8M7.5 6.3a7.5 7.5 0 1 0 9 0" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
                 </svg>
                 <h1>ESP Wake</h1>
-                <span id="app-version" class="app-version">v59</span>
+                <span id="app-version" class="app-version">v60</span>
             </div>
             <div class="header-actions">
+                <button id="install-app" class="secondary-button btn-compact install-button" type="button" hidden>
+                    <svg class="btn-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12M8 11l4 4 4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                    <span>Install</span>
+                </button>
                 <button id="theme-toggle" class="theme-button" type="button" aria-label="Color theme">Theme: Auto</button>
                 <button id="lock-settings" class="secondary-button btn-compact" type="button" hidden>
                     <svg class="btn-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M8 11V8a4 4 0 1 1 8 0v3" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
@@ -144,6 +148,16 @@
         </form>
     </dialog>
 
+    <dialog id="install-dialog" aria-labelledby="install-title" aria-describedby="install-description">
+        <div class="install-dialog-body">
+            <h2 id="install-title">Install ESP Wake</h2>
+            <p id="install-description" class="panel-subtitle">Tap the Share button in your browser toolbar, then choose <strong>Add to Home Screen</strong>.</p>
+            <div class="dialog-actions">
+                <button id="install-close" class="add-button" type="button">Close</button>
+            </div>
+        </div>
+    </dialog>
+
     <template id="computer-template">
         <article class="computer-card">
             <header class="computer-header">
@@ -259,6 +273,6 @@
     <script src="js/gsap.min.js?v=20261205-ui1"></script>
     <script src="js/theme.js?v=20261127-dark1"></script>
     <script src="js/encrypted-config.js?v=20261210-multi1"></script>
-    <script src="js/script.js?v=20261226-v59"></script>
+    <script src="js/script.js?v=20261227-v60"></script>
 </body>
 </html>

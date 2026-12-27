@@ -1,4 +1,5 @@
 {
+  "id": "/espwake/",
   "name": "ESP Wake",
   "short_name": "ESP Wake",
   "description": "Remote power control for computers connected to ESP32 Wake devices.",
