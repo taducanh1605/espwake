@@ -1,12 +1,12 @@
-const CACHE_NAME = "esp-wake-shell-v61-ff5e162ad431f34b";
+const CACHE_NAME = "esp-wake-shell-v62-fe16b24bbdf52ebf";
 const APP_SHELL = [
     "./",
     "./index.html",
-    "./css/styles.css?v=20261228-v61",
+    "./css/styles.css?v=20261229-v62",
     "./js/gsap.min.js?v=20261205-ui1",
     "./js/theme.js?v=20261127-dark1",
     "./js/encrypted-config.js?v=20261210-multi1",
-    "./js/script.js?v=20261228-v61",
+    "./js/script.js?v=20261229-v62",
     "./manifest.webmanifest?v=4",
     "./icons/esp-wake-192.png?v=3",
     "./icons/esp-wake-512.png?v=3",
